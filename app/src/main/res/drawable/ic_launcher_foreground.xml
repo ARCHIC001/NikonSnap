@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- camera body -->
+    <path
+        android:fillColor="#FFD28A00"
+        android:pathData="M38,40 L44,33 L64,33 L70,40 L78,40 A6,6 0 0 1 84,46 L84,70 A6,6 0 0 1 78,76 L30,76 A6,6 0 0 1 24,70 L24,46 A6,6 0 0 1 30,40 Z" />
+    <!-- lens -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M54,44 A16,16 0 1 0 54,76 A16,16 0 1 0 54,44 Z" />
+    <path
+        android:fillColor="#FFD28A00"
+        android:pathData="M54,50 A10,10 0 1 0 54,70 A10,10 0 1 0 54,50 Z" />
+    <!-- wifi arcs -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M34,26 A22,22 0 0 1 74,26 L70,30 A18,18 0 0 0 38,30 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M42,32 A12,12 0 0 1 66,32 L62,36 A8,8 0 0 0 46,36 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M52,40 A2.5,2.5 0 1 0 52,45 A2.5,2.5 0 1 0 52,40 Z" />
+</vector>

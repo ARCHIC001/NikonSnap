@@ -1,0 +1,188 @@
+package dev.nikonsnap.ui
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.BatteryFull
+import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import dev.nikonsnap.camera.SessionState
+import dev.nikonsnap.wifi.WifiConnectionState
+
+/** Landing screen: connection status, the big connect button and a setup guide. */
+@Composable
+fun ConnectScreen(
+    wifiState: WifiConnectionState,
+    sessionState: SessionState,
+    battery: Int?,
+    connecting: Boolean,
+    onConnect: () -> Unit,
+    onDisconnect: () -> Unit,
+    onReconnect: () -> Unit,
+) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Spacer(Modifier.height(32.dp))
+        Icon(
+            Icons.Default.CameraAlt,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(64.dp),
+        )
+        Spacer(Modifier.height(8.dp))
+        Text("Nikonsnap", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+        Text(
+            "尼康 Z 系列 Wi-Fi 图传",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(32.dp))
+
+        Card(
+            Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+            ),
+        ) {
+            Column(Modifier.padding(16.dp)) {
+                StatusLine(
+                    label = "Wi-Fi",
+                    detail = wifiDetail(wifiState),
+                    icon = { Icon(Icons.Default.Wifi, null, Modifier.size(20.dp)) },
+                )
+                Spacer(Modifier.height(8.dp))
+                StatusLine(
+                    label = "相机",
+                    detail = sessionDetail(sessionState),
+                    icon = { Icon(Icons.Default.CameraAlt, null, Modifier.size(20.dp)) },
+                )
+                if (battery != null) {
+                    Spacer(Modifier.height(8.dp))
+                    StatusLine(
+                        label = "电量",
+                        detail = "$battery%",
+                        icon = { Icon(Icons.Default.BatteryFull, null, Modifier.size(20.dp)) },
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(24.dp))
+
+        when {
+            connecting -> {
+                CircularProgressIndicator()
+                Spacer(Modifier.height(8.dp))
+                Text("正在连接相机…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            sessionState is SessionState.Connected -> {
+                Button(onClick = onDisconnect, modifier = Modifier.fillMaxWidth()) {
+                    Text("断开连接")
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "已连接 ${sessionState.model}，点击「相册」浏览并下载照片",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            sessionState is SessionState.Reconnecting -> {
+                CircularProgressIndicator()
+                Spacer(Modifier.height(8.dp))
+                Text("连接中断，第 ${sessionState.attempt} 次重连…")
+            }
+            else -> {
+                Button(onClick = onConnect, modifier = Modifier.fillMaxWidth()) {
+                    Text("连接相机")
+                }
+                if (sessionState is SessionState.Error) {
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(onClick = onReconnect, modifier = Modifier.fillMaxWidth()) {
+                        Text("重新连接上次相机")
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(32.dp))
+
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp)) {
+                Text("连接步骤", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(8.dp))
+                Text("1. 相机：MENU → 网络菜单 → 连接至智能设备 → Wi-Fi 连接（AP mode）→ 建立 Wi-Fi 连接")
+                Spacer(Modifier.height(4.dp))
+                Text("2. 相机屏幕将显示 SSID 与密码")
+                Spacer(Modifier.height(4.dp))
+                Text("3. 点击上方「连接相机」，在系统对话框中选择相机 SSID 并输入密码")
+                Spacer(Modifier.height(4.dp))
+                Text("4. 连接成功后自动进入相册浏览")
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "提示：连接相机热点期间手机无法访问互联网，属正常现象。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatusLine(
+    label: String,
+    detail: String,
+    icon: @Composable () -> Unit,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        icon()
+        Spacer(Modifier.size(8.dp))
+        Text("$label：", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+        Text(detail, style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
+private fun wifiDetail(state: WifiConnectionState): String = when (state) {
+    WifiConnectionState.Idle -> "未连接"
+    WifiConnectionState.Requesting -> "等待选择网络…"
+    WifiConnectionState.Connecting -> "连接中…"
+    is WifiConnectionState.Connected -> state.ssid ?: "已连接相机热点"
+    is WifiConnectionState.Failed -> "连接失败"
+    WifiConnectionState.UserCancelled -> "未选择网络"
+}
+
+private fun sessionDetail(state: SessionState): String = when (state) {
+    SessionState.Disconnected -> "未连接"
+    SessionState.Discovering -> "正在查找相机…"
+    SessionState.Connecting -> "正在建立会话…"
+    is SessionState.Connected -> "${state.model} ${state.serial.takeLast(4)}"
+    is SessionState.Reconnecting -> "重连中（${state.attempt}）"
+    is SessionState.Error -> state.message
+}
