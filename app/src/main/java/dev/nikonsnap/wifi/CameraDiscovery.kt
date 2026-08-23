@@ -58,29 +58,26 @@ class CameraDiscovery {
         val bases = localSubnets()
         if (bases.isEmpty()) return emptyList()
         val found = java.util.Collections.synchronizedList(mutableListOf<String>())
-        val workers = (0 until 64).map { _ ->
-            Thread {
-                while (true) {
-                    val host = nextHost()
-                    if (host == null) break
-                    if (probeBlocking(host, 400)) found.add(host)
-                }
-            }.apply { isDaemon = true; start() }
-        }
-        // simple shared index
-        val queue = ArrayDeque<String>()
+        val hosts = mutableListOf<String>()
         for (base in bases) {
             for (last in 1..254) {
-                val self = base + last
-                if (localAddresses.contains(self)) continue
-                queue.add("${base}$last")
+                val ip = "$base$last"
+                if (localAddresses.contains(ip)) continue
+                hosts.add(ip)
             }
         }
         val idx = java.util.concurrent.atomic.AtomicInteger(0)
-        val hosts = queue.toList()
         fun nextHost(): String? {
             val i = idx.getAndIncrement()
             return if (i < hosts.size) hosts[i] else null
+        }
+        val workers = (0 until 64).map {
+            Thread {
+                while (true) {
+                    val host = nextHost() ?: break
+                    if (probeBlocking(host, 400)) found.add(host)
+                }
+            }.apply { isDaemon = true; start() }
         }
         workers.forEach { it.join(5000) }
         return found.sorted()
@@ -106,7 +103,8 @@ class CameraDiscovery {
                 nif.inetAddresses.toList().forEach { addr ->
                     if (addr is Inet4Address && !addr.isLoopbackAddress) {
                         val b = addr.address
-                        localAddresses.add(addr.hostAddress)
+                        val host = addr.hostAddress ?: return@forEach
+                        localAddresses.add(host)
                         bases.add("${b[0].toInt() and 0xFF}.${b[1].toInt() and 0xFF}.${b[2].toInt() and 0xFF}.")
                     }
                 }

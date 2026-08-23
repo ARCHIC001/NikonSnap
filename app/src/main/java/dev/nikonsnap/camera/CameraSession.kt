@@ -194,7 +194,7 @@ class CameraSession(
             // resolve infos for all handles (camera-side cache is small)
             val existing = _objects.value.associateBy { it.handle }
             val infos = withContext(Dispatchers.IO) {
-                handles.mapNotNull { handle ->
+                handles.toList().mapNotNull { handle ->
                     if (!force && existing.containsKey(handle)) {
                         existing[handle]
                     } else {

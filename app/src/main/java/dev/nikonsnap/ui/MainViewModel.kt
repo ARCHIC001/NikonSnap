@@ -179,8 +179,13 @@ class MainViewModel(
     }
 
     private fun gatewayIp(): String? = try {
-        val wm = appContext.getSystemService(Context.WIFI_SERVICE) as? android.net.wifi.WifiManager
-        wm?.connectionInfo?.gateway?.hostAddress
+        val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE)
+            as android.net.ConnectivityManager
+        cm.getLinkProperties(cm.activeNetwork)
+            ?.routes
+            ?.firstOrNull { it.hasGateway() }
+            ?.gateway
+            ?.hostAddress
     } catch (_: Exception) {
         null
     }

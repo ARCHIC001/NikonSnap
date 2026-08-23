@@ -24,4 +24,4 @@ class NikonsnapApp : Application() {
 }
 
 val Context.nikonsnapApp: NikonsnapApp
-    get() = application as NikonsnapApp
+    get() = applicationContext as NikonsnapApp

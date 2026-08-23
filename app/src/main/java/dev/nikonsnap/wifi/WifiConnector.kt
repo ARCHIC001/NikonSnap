@@ -10,6 +10,7 @@ import android.net.NetworkRequest
 import android.net.wifi.WifiNetworkSpecifier
 import android.os.Build
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -42,17 +43,12 @@ class WifiConnector(private val context: Context) {
     /**
      * Opens the system network-picker dialog filtered by [ssidPrefix] (or any
      * Wi-Fi network when null) and emits the connection result.
-     *
-     * Note on the SSID pattern: a trailing "_" in the pattern acts as a
-     * single-character wildcard, so "NIKON_" matches any SSID that starts
-     * with "NIKON" (e.g. "NIKON_Z_8_1A2B").
      */
     fun connectToCamera(ssidPrefix: String? = "NIKON_"): Flow<WifiConnectionState> = callbackFlow {
         val specifier = WifiNetworkSpecifier.Builder()
             .apply {
                 if (ssidPrefix != null) {
-                    val pattern = android.net.wifi.WifiSsid.createFromAsciiEncoded(ssidPrefix)
-                    setSsidPattern(android.net.wifi.WifiNetworkSpecifier.SsidPattern(pattern, pattern))
+                    setSsidPattern(android.os.PatternMatcher(ssidPrefix, android.os.PatternMatcher.PATTERN_PREFIX))
                 }
             }
             .build()
