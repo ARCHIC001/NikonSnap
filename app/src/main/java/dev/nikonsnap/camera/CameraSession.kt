@@ -82,6 +82,7 @@ class CameraSession(
         return runCatching {
             val c = PtpIpClient(friendlyName = "NikonSnap")
             c.dialTimeoutMs = 10_000 // match Nikon WMU; cameras answer slowly after waking the radio
+            c.keepAliveIntervalMs = 20_000
             c.onDisconnected = { cause -> onLinkLost(cause) }
             c.onEvent = { ev -> onCameraEvent(ev) }
             if (network != null) {
@@ -94,7 +95,10 @@ class CameraSession(
             val info = c.getDeviceInfo()
             Log.d(TAG, "device info: model=${info.model} serial=${info.serialNumber}")
             model = info.model
-            startBatteryPolling(c)
+            // NB: battery polling DISABLED — GetDevicePropValue(0x5001) makes
+            // the Z8 drop the connection (TCP RST). Re-enable once a safe
+            // property query is confirmed for the Z8.
+            // startBatteryPolling(c)
             _state.value = SessionState.Connected(
                 model = info.model,
                 serial = info.serialNumber,
@@ -176,6 +180,7 @@ class CameraSession(
     private suspend fun connectInternal(ip: String): Boolean = runCatching {
         val c = PtpIpClient(friendlyName = "NikonSnap")
         c.dialTimeoutMs = 10_000
+        c.keepAliveIntervalMs = 20_000
         c.onDisconnected = { cause -> onLinkLost(cause) }
         c.onEvent = { ev -> onCameraEvent(ev) }
         val net = network
@@ -184,7 +189,6 @@ class CameraSession(
         }
         c.connect(ip)
         client = c
-        startBatteryPolling(c)
         true
     }.getOrDefault(false)
 
