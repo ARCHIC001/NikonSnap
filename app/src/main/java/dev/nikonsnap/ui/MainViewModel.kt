@@ -106,14 +106,15 @@ class MainViewModel(
             engine.recoverInterrupted()
         }
         // Watch the Wi-Fi connection. Auto-connect ONLY when the SSID is
-        // readable and matches a camera hotspot. When the ROM hides the SSID
-        // (MIUI), we never touch the network automatically — opening the app
-        // must not disturb the camera — and the user taps "连接相机" instead.
+        // readable and matches a camera hotspot, with a cooldown after each
+        // failed attempt (MIUI fires capabilities callbacks in bursts, which
+        // otherwise turns a failure into a retry storm).
         viewModelScope.launch {
             wifiConnector.observeWifi().collect { info ->
                 _wifiInfo.value = info
                 if (info == null) return@collect
                 if (session.isConnected || _connectingInProgress.value) return@collect
+                if (System.currentTimeMillis() - lastAutoAttemptTime < AUTO_RETRY_COOLDOWN_MS) return@collect
                 val state = uiState.value
                 val cameraSsid = isCameraSsid(info.ssid, state.lastSsid)
                 Log.d(TAG, "wifi changed: ssid=${info.ssid} gateway=${info.gateway} cameraSsid=$cameraSsid")
@@ -123,6 +124,8 @@ class MainViewModel(
             }
         }
     }
+
+    private var lastAutoAttemptTime: Long = 0
 
     /** Called after the user answers the runtime permission prompt (MIUI only
      *  exposes the SSID to apps holding location). Re-reads the network and
@@ -162,6 +165,7 @@ class MainViewModel(
     private suspend fun autoConnect(info: CameraWifiInfo) {
         if (_connectingInProgress.value || session.isConnected) return
         _connectingInProgress.value = true
+        lastAutoAttemptTime = System.currentTimeMillis()
         _errorMessage.value = null
         try {
             val settingsNow = settingsFlow.value
@@ -250,5 +254,9 @@ class MainViewModel(
 
     companion object {
         private const val TAG = "Nikonsnap"
+
+        /** Cooldown between automatic connect attempts triggered by network
+         *  callbacks (MIUI bursts several per second). */
+        private const val AUTO_RETRY_COOLDOWN_MS = 5_000L
     }
 }

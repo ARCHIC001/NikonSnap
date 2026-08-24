@@ -86,8 +86,17 @@ class CameraSession(
             c.onDisconnected = { cause -> onLinkLost(cause) }
             c.onEvent = { ev -> onCameraEvent(ev) }
             if (network != null) {
-                // ensure the client's sockets bind to the camera network later
-                c.socketBinder = { socket -> network.bindSocket(socket) }
+                // ensure the client's sockets bind to the camera network; a
+                // failed bind is non-fatal (the client recreates the socket)
+                c.socketBinder = { socket ->
+                    try {
+                        network.bindSocket(socket)
+                        true
+                    } catch (e: Exception) {
+                        Log.w(TAG, "bindSocket failed: ${e.message}")
+                        false
+                    }
+                }
             }
             c.connect(ip)
             Log.d(TAG, "ptpip handshake ok, connectionName=${c.connectionName}")
@@ -192,7 +201,15 @@ class CameraSession(
         c.onEvent = { ev -> onCameraEvent(ev) }
         val net = network
         if (net != null) {
-            c.socketBinder = { socket -> net.bindSocket(socket) }
+            c.socketBinder = { socket ->
+                try {
+                    net.bindSocket(socket)
+                    true
+                } catch (e: Exception) {
+                    Log.w(TAG, "bindSocket failed: ${e.message}")
+                    false
+                }
+            }
         }
         c.connect(ip)
         client = c
@@ -216,23 +233,31 @@ class CameraSession(
         if (refreshing) return
         refreshing = true
         try {
-            Log.d(TAG, "refreshObjects: getting handles")
-            val handles = c.getObjectHandles()
-            Log.d(TAG, "refreshObjects: got ${handles.size} handles")
-            // resolve infos for all handles (camera-side cache is small)
+            Log.d(TAG, "refreshObjects: collecting handles")
             val existing = _objects.value.associateBy { it.handle }
+            val collected = mutableListOf<CameraObject>()
+            collectObjects(c, PtpSelect.ALL_STORAGES, PtpSelect.ROOT_PARENT, collected, depth = 0)
+            Log.d(TAG, "refreshObjects: collected ${collected.size} objects")
+
             val infos = withContext(Dispatchers.IO) {
-                handles.toList().mapNotNull { handle ->
-                    if (!force && existing.containsKey(handle)) {
-                        existing[handle]
+                collected.mapNotNull { obj ->
+                    if (!force && existing.containsKey(obj.handle)) {
+                        existing[obj.handle]
                     } else {
                         try {
-                            val info = c.getObjectInfo(handle)
+                            // Fetch the raw dataset so we can inspect what the
+                            // camera actually returns for this body.
+                            val buf = java.io.ByteArrayOutputStream()
+                            c.transact(dev.nikonsnap.ptpip.PtpOp.GET_OBJECT_INFO, longArrayOf(obj.handle), dataIn = buf)
+                            val raw = buf.toByteArray()
+                            val info = dev.nikonsnap.ptpip.ObjectInfoParser.parse(raw)
+                            Log.d(TAG, "getObjectInfo(handle=${obj.handle}): format=0x%04x file=%s size=%d".format(
+                                info.objectFormat, info.filename, info.objectCompressedSize))
                             if (info.isAssociation) null
-                            else CameraObject.fromObjectInfo(handle, info)
+                            else CameraObject.fromObjectInfo(obj.handle, info)
                         } catch (e: PtpException) {
                             if (e.responseCode == PtpRc.ACCESS_DENIED) {
-                                Log.w(TAG, "getObjectInfo(handle=$handle) -> AccessDenied")
+                                Log.w(TAG, "getObjectInfo(handle=${obj.handle}) -> AccessDenied")
                                 null
                             } else throw e
                         }
@@ -250,6 +275,42 @@ class CameraSession(
             Log.e(TAG, "refreshObjects failed", e)
         } finally {
             refreshing = false
+        }
+    }
+
+    /**
+     * Walks the object tree: GetObjectHandles on the root returns folders
+     * (DCIM…); recurse into every association until photos/videos are found.
+     */
+    private suspend fun collectObjects(
+        c: dev.nikonsnap.ptpip.PtpIpClient,
+        storageId: Long,
+        parent: Long,
+        out: MutableList<CameraObject>,
+        depth: Int,
+    ) {
+        if (depth > 8) return
+        val handles = try {
+            c.getObjectHandles(storageId, PtpSelect.ALL_FORMATS, parent)
+        } catch (e: Exception) {
+            Log.w(TAG, "getObjectHandles(storage=$storageId parent=$parent) failed: ${e.message}")
+            return
+        }
+        for (h in handles) {
+            try {
+                val buf = java.io.ByteArrayOutputStream()
+                c.transact(dev.nikonsnap.ptpip.PtpOp.GET_OBJECT_INFO, longArrayOf(h), dataIn = buf)
+                val info = dev.nikonsnap.ptpip.ObjectInfoParser.parse(buf.toByteArray())
+                if (info.isAssociation) {
+                    collectObjects(c, info.storageId, h, out, depth + 1)
+                } else {
+                    out.add(CameraObject.fromObjectInfo(h, info))
+                }
+            } catch (e: PtpException) {
+                if (e.responseCode == PtpRc.ACCESS_DENIED) {
+                    Log.w(TAG, "getObjectInfo(handle=$h) -> AccessDenied")
+                } else throw e
+            }
         }
     }
 

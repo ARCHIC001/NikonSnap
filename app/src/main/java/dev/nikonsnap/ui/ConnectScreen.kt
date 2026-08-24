@@ -97,6 +97,23 @@ fun ConnectScreen(
 
         Spacer(Modifier.height(24.dp))
 
+        Card(
+            Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.primaryContainer,
+            ),
+        ) {
+            Column(Modifier.padding(12.dp)) {
+                Text(
+                    "⚠️ 连接相机热点后，系统会弹出「此网络无法访问互联网」提示——请务必选择「保持连接 / 仍然连接」，否则几秒后手机会自动切回其他 Wi-Fi。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                )
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+
         when {
             connecting -> {
                 CircularProgressIndicator()

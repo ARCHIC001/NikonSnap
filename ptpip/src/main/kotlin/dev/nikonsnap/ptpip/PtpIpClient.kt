@@ -47,12 +47,14 @@ class PtpIpClient(
     var keepAliveIntervalMs: Long = 9_000
 
     /**
-     * Optional hook invoked on every freshly-created socket before the
-     * handshake — used on Android to bind the socket to the Wi-Fi network
+     * Optional hook invoked on every freshly-created socket BEFORE connect —
+     * used on Android to bind the socket to the Wi-Fi network
      * ([android.net.Network.bindSocket]) so traffic never falls back to
-     * cellular. Runs on the caller's IO thread.
+     * cellular. Returns true when the bind succeeded; a false (or exception)
+     * means the socket was discarded and recreated unbound — binding is an
+     * optimisation, never a requirement. Runs on the caller's IO thread.
      */
-    var socketBinder: ((Socket) -> Unit)? = null
+    var socketBinder: ((Socket) -> Boolean)? = null
 
     @Volatile
     private var cmdSocket: Socket? = null
@@ -90,20 +92,29 @@ class PtpIpClient(
         closed.set(false)
         disconnectedFired.set(false)
 
-        val cmd = Socket()
+        var cmd = Socket()
         try {
             // Bind to the target network BEFORE connect — Android's
             // Network.bindSocket on an already-connected socket corrupts the
-            // connection (the camera sees the link die and drops its AP).
-            runCatching { socketBinder?.invoke(cmd) }
+            // connection. If binding fails, recreate a clean unbound socket:
+            // routing through the default network still works.
+            var bound = try { socketBinder?.invoke(cmd) != false } catch (_: Exception) { false }
+            if (!bound) {
+                try { cmd.close() } catch (_: Exception) {}
+                cmd = Socket()
+            }
             cmd.connect(InetSocketAddress(host, port), dialTimeoutMs.toInt())
             tuneSocket(cmd)
             cmd.soTimeout = dialTimeoutMs.toInt() // handshake must not hang
             val ack = initCommand(cmd)
 
-            val evt = Socket()
+            var evt = Socket()
             try {
-                runCatching { socketBinder?.invoke(evt) }
+                bound = try { socketBinder?.invoke(evt) != false } catch (_: Exception) { false }
+                if (!bound) {
+                    try { evt.close() } catch (_: Exception) {}
+                    evt = Socket()
+                }
                 evt.connect(InetSocketAddress(host, port), dialTimeoutMs.toInt())
                 tuneSocket(evt)
                 evt.soTimeout = dialTimeoutMs.toInt()

@@ -140,13 +140,16 @@ class LeReader(private val data: ByteArray) {
         return b
     }
 
-    /** PTP dataset string: 8-bit char count + UTF-16LE. */
+    /** PTP dataset string: 8-bit char count + UTF-16LE. Some firmwares
+     *  (Nikon) include the terminating NUL in the count — trim it. */
     fun ptpString(): String {
         val n = u8()
         checkRemaining(n * 2)
         val sb = StringBuilder(n)
         for (i in 0 until n) sb.append(u16().toChar())
-        return sb.toString()
+        var s = sb.toString()
+        while (s.endsWith('\u0000')) s = s.dropLast(1)
+        return s
     }
 
     /** PTP AUINT16 array. */
