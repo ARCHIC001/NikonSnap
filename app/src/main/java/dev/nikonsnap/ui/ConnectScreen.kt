@@ -160,7 +160,15 @@ fun ConnectScreen(
                 Spacer(Modifier.height(4.dp))
                 Text("3. 手机：系统 Wi-Fi 设置 → 选择相机 SSID → 输入密码")
                 Spacer(Modifier.height(4.dp))
-                Text("4. 返回本应用，自动检测到相机热点并建立连接")
+                Text("4. 尽快回到本应用（相机热点会超时自动关闭），自动或手动连接")
+                Spacer(Modifier.height(12.dp))
+                Text("连接失败排查", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(8.dp))
+                Text("• 相机热点约 1 分钟无连接会自动关闭 → 在相机上重新「建立 Wi-Fi 连接」")
+                Spacer(Modifier.height(4.dp))
+                Text("• 手机可能自动切回有网 Wi-Fi → 重连相机热点，提示「无互联网」时选择保持连接")
+                Spacer(Modifier.height(4.dp))
+                Text("• 确保 SnapBridge 等其他相机 App 已退出（相机同时只允许一个客户端）")
                 Spacer(Modifier.height(8.dp))
                 Text(
                     "提示：连接相机热点期间手机无法访问互联网，属正常现象。",

@@ -16,6 +16,9 @@ import dev.nikonsnap.data.AppSettings
 import dev.nikonsnap.data.SettingsRepository
 import dev.nikonsnap.data.TransferDao
 import dev.nikonsnap.data.TransferJob
+import dev.nikonsnap.ptpip.NIKON_DEFAULT_CAMERA_IP
+import dev.nikonsnap.ptpip.PtpCameraBusyException
+import dev.nikonsnap.ptpip.PtpTransportException
 import dev.nikonsnap.transfer.TransferEngine
 import dev.nikonsnap.wifi.CameraDiscovery
 import dev.nikonsnap.wifi.CameraWifiInfo
@@ -104,10 +107,10 @@ class MainViewModel(
             engine.recoverInterrupted()
         }
         // Watch the Wi-Fi connection: whenever the phone lands on the camera
-        // hotspot, discover and connect automatically. The camera is detected
-        // by SSID (NIKON_ prefix or last-known SSID) OR by probing the gateway
-        // for a PTP/IP responder on port 15740 — the latter covers ROMs that
-        // hide the SSID from apps.
+        // hotspot, connect automatically via a real PTP handshake (no bare
+        // port probes — they destabilise the camera's Wi-Fi). When the ROM
+        // hides the SSID (e.g. MIUI), a best-effort attempt is made if the
+        // gateway matches the camera AP subnet.
         viewModelScope.launch {
             wifiConnector.observeWifi().collect { info ->
                 _wifiInfo.value = info
@@ -115,29 +118,28 @@ class MainViewModel(
                 if (session.isConnected || _connectingInProgress.value) return@collect
                 val state = uiState.value
                 val cameraSsid = isCameraSsid(info.ssid, state.lastSsid)
-                val cameraGateway = if (!cameraSsid) gatewayLooksLikeCamera(info.gateway) else true
-                Log.d(TAG, "wifi changed: ssid=${info.ssid} gateway=${info.gateway} cameraSsid=$cameraSsid cameraGateway=$cameraGateway")
-                if (cameraSsid || cameraGateway) {
+                Log.d(TAG, "wifi changed: ssid=${info.ssid} gateway=${info.gateway} cameraSsid=$cameraSsid")
+                if (cameraSsid) {
                     autoConnect(info)
+                } else if (info.ssid == null && info.gateway == NIKON_DEFAULT_CAMERA_IP) {
+                    maybeBlindConnect(info)
                 }
             }
         }
     }
 
-    // Gateway probe result cache: repeated capabilities callbacks fire often,
-    // avoid hammering the camera port.
-    private var lastProbeGateway: String? = null
-    private var lastProbeTime: Long = 0
-    private var lastProbeResult: Boolean = false
+    // One-shot blind attempt guard (SSID hidden by ROM): at most once per
+    // gateway per 15 s, so we never hammer the camera.
+    private var lastBlindGateway: String? = null
+    private var lastBlindTime: Long = 0
 
-    private suspend fun gatewayLooksLikeCamera(gateway: String?): Boolean {
-        if (gateway == null) return false
+    private suspend fun maybeBlindConnect(info: CameraWifiInfo) {
         val now = System.currentTimeMillis()
-        if (gateway == lastProbeGateway && now - lastProbeTime < 3_000) return lastProbeResult
-        lastProbeGateway = gateway
-        lastProbeTime = now
-        lastProbeResult = discovery.probe(gateway, 800)
-        return lastProbeResult
+        if (info.gateway == lastBlindGateway && now - lastBlindTime < 15_000) return
+        lastBlindGateway = info.gateway
+        lastBlindTime = now
+        Log.d(TAG, "blind connect attempt (SSID hidden by ROM), gateway=${info.gateway}")
+        autoConnect(info)
     }
 
     /**
@@ -151,7 +153,7 @@ class MainViewModel(
             _errorMessage.value = "请先到系统 Wi-Fi 设置中连接相机热点（SSID 与密码显示在相机屏幕上）。连接后本应用会自动检测并连接。"
             return
         }
-        if (!isCameraSsid(info.ssid, uiState.value.lastSsid)) {
+        if (!isCameraSsid(info.ssid, uiState.value.lastSsid) && info.ssid != null) {
             _errorMessage.value = "当前 Wi-Fi（${info.ssid}）不是相机热点。请连接相机 SSID（如 ${WifiConnector.NIKON_SSID_PREFIX}…），或点下方按钮打开系统 Wi-Fi 设置。"
             return
         }
@@ -164,23 +166,31 @@ class MainViewModel(
         _errorMessage.value = null
         try {
             val settingsNow = settingsFlow.value
-            val result = discovery.discover(
-                gatewayIp = info.gateway,
-                lastKnownIp = settingsNow.lastCameraIp,
-                includeSubnetScan = settingsNow.subnetScanEnabled,
-            )
-            val ip = result.firstOrNull()
-            if (ip == null) {
-                _errorMessage.value =
-                    "已连接相机热点，但未发现相机（15740 端口无响应）。请确认相机上已选择「建立 Wi-Fi 连接」。"
-                return
-            }
-            session.connect(ip, info.network).onSuccess { deviceInfo ->
-                viewModelScope.launch {
-                    settings.setLastCamera(ip, info.ssid, deviceInfo.model)
+            val ips = discovery.candidates(info.gateway, settingsNow.lastCameraIp)
+            var connected = false
+            var lastError: Throwable? = null
+            for (ip in ips) {
+                if (!session.isConnected) {
+                    Log.d(TAG, "connecting to camera at $ip")
+                    val result = session.connect(ip, info.network)
+                    result.onSuccess { deviceInfo ->
+                        Log.d(TAG, "connected to ${deviceInfo.model}")
+                        viewModelScope.launch { settings.setLastCamera(ip, info.ssid, deviceInfo.model) }
+                        connected = true
+                    }.onFailure { e ->
+                        Log.w(TAG, "connect attempt to $ip failed", e)
+                        lastError = e
+                    }
                 }
-            }.onFailure { e ->
-                _errorMessage.value = e.message ?: "连接相机失败"
+            }
+            if (!connected) {
+                _errorMessage.value = when (lastError) {
+                    is PtpCameraBusyException ->
+                        lastError?.message ?: "相机正被其他应用占用（请退出 SnapBridge 等应用）"
+                    is PtpTransportException ->
+                        "无法连接相机：${lastError?.message ?: "握手失败"}。\n可能原因：① 相机热点已自动关闭 → 请在相机上重新选择「建立 Wi-Fi 连接」；② 手机已自动切回其他 Wi-Fi → 请重新连接相机热点（提示无互联网时选择「保持连接」）。"
+                    else -> "连接相机失败：${lastError?.message ?: "未知错误"}"
+                }
             }
         } finally {
             _connectingInProgress.value = false
