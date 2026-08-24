@@ -71,8 +71,8 @@ private enum class MediaFilter(val label: String) {
 }
 
 private enum class SortMode(val label: String, val grouped: Boolean) {
-    TIME_DESC("时间·新→旧", true),
-    TIME_ASC("时间·旧→新", true),
+    TIME_DESC("时间降序", true),
+    TIME_ASC("时间升序", true),
     NAME("文件名", false);
 }
 
