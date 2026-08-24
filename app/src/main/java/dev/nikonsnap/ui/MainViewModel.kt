@@ -16,7 +16,6 @@ import dev.nikonsnap.data.AppSettings
 import dev.nikonsnap.data.SettingsRepository
 import dev.nikonsnap.data.TransferDao
 import dev.nikonsnap.data.TransferJob
-import dev.nikonsnap.ptpip.NIKON_DEFAULT_CAMERA_IP
 import dev.nikonsnap.ptpip.PtpCameraBusyException
 import dev.nikonsnap.ptpip.PtpTransportException
 import dev.nikonsnap.transfer.TransferEngine
@@ -106,11 +105,10 @@ class MainViewModel(
             session.setAutoReconnect(settingsFlow.value.autoReconnect)
             engine.recoverInterrupted()
         }
-        // Watch the Wi-Fi connection: whenever the phone lands on the camera
-        // hotspot, connect automatically via a real PTP handshake (no bare
-        // port probes — they destabilise the camera's Wi-Fi). When the ROM
-        // hides the SSID (e.g. MIUI), a best-effort attempt is made if the
-        // gateway matches the camera AP subnet.
+        // Watch the Wi-Fi connection. Auto-connect ONLY when the SSID is
+        // readable and matches a camera hotspot. When the ROM hides the SSID
+        // (MIUI), we never touch the network automatically — opening the app
+        // must not disturb the camera — and the user taps "连接相机" instead.
         viewModelScope.launch {
             wifiConnector.observeWifi().collect { info ->
                 _wifiInfo.value = info
@@ -121,40 +119,23 @@ class MainViewModel(
                 Log.d(TAG, "wifi changed: ssid=${info.ssid} gateway=${info.gateway} cameraSsid=$cameraSsid")
                 if (cameraSsid) {
                     autoConnect(info)
-                } else if (info.ssid == null && info.gateway == NIKON_DEFAULT_CAMERA_IP) {
-                    maybeBlindConnect(info)
                 }
             }
         }
     }
 
-    // One-shot blind attempt guard (SSID hidden by ROM): at most once per
-    // gateway per 5 s — the camera hotspot only lives ~1 minute, so retries
-    // must be quick without hammering the camera.
-    private var lastBlindGateway: String? = null
-    private var lastBlindTime: Long = 0
-
-    private suspend fun maybeBlindConnect(info: CameraWifiInfo) {
-        val now = System.currentTimeMillis()
-        if (info.gateway == lastBlindGateway && now - lastBlindTime < 5_000) return
-        lastBlindGateway = info.gateway
-        lastBlindTime = now
-        Log.d(TAG, "blind connect attempt (SSID hidden by ROM), gateway=${info.gateway}")
-        autoConnect(info)
-    }
-
     /**
-     * User taps "连接相机": if we are already on the camera network we connect
-     * right away; otherwise we guide them to the system Wi-Fi settings — the
-     * watcher above picks the connection up automatically.
+     * User taps "连接相机": one clean, full PTP handshake attempt against the
+     * gateway (the camera in AP mode). No probing, no retry loops — a failed
+     * attempt must never disturb the camera; the user simply taps again.
      */
     fun connect() {
         val info = _wifiInfo.value
         if (info == null) {
-            _errorMessage.value = "请先到系统 Wi-Fi 设置中连接相机热点（SSID 与密码显示在相机屏幕上）。连接后本应用会自动检测并连接。"
+            _errorMessage.value = "请先到系统 Wi-Fi 设置中连接相机热点（SSID 与密码显示在相机屏幕上），再回到本应用点击「连接相机」。"
             return
         }
-        if (!isCameraSsid(info.ssid, uiState.value.lastSsid) && info.ssid != null) {
+        if (info.ssid != null && !isCameraSsid(info.ssid, uiState.value.lastSsid)) {
             _errorMessage.value = "当前 Wi-Fi（${info.ssid}）不是相机热点。请连接相机 SSID（如 ${WifiConnector.NIKON_SSID_PREFIX}…），或点下方按钮打开系统 Wi-Fi 设置。"
             return
         }
@@ -167,30 +148,20 @@ class MainViewModel(
         _errorMessage.value = null
         try {
             val settingsNow = settingsFlow.value
-            val ips = discovery.candidates(info.gateway, settingsNow.lastCameraIp)
-            var connected = false
-            var lastError: Throwable? = null
-            for (ip in ips) {
-                if (!session.isConnected) {
-                    Log.d(TAG, "connecting to camera at $ip")
-                    val result = session.connect(ip, info.network)
-                    result.onSuccess { deviceInfo ->
-                        Log.d(TAG, "connected to ${deviceInfo.model}")
-                        viewModelScope.launch { settings.setLastCamera(ip, info.ssid, deviceInfo.model) }
-                        connected = true
-                    }.onFailure { e ->
-                        Log.w(TAG, "connect attempt to $ip failed", e)
-                        lastError = e
-                    }
-                }
-            }
-            if (!connected) {
-                _errorMessage.value = when (lastError) {
+            val ip = discovery.candidates(info.gateway, settingsNow.lastCameraIp).first()
+            Log.d(TAG, "connecting to camera at $ip")
+            val result = session.connect(ip, info.network)
+            result.onSuccess { deviceInfo ->
+                Log.d(TAG, "connected to ${deviceInfo.model}")
+                viewModelScope.launch { settings.setLastCamera(ip, info.ssid, deviceInfo.model) }
+            }.onFailure { e ->
+                Log.w(TAG, "connect attempt to $ip failed", e)
+                _errorMessage.value = when (e) {
                     is PtpCameraBusyException ->
-                        lastError?.message ?: "相机正被其他应用占用（请退出 SnapBridge 等应用）"
+                        e.message ?: "相机正被其他应用占用（请退出 SnapBridge 等应用）"
                     is PtpTransportException ->
-                        "无法连接相机：${lastError?.message ?: "握手失败"}。\n可能原因：① 相机热点已自动关闭 → 请在相机上重新选择「建立 Wi-Fi 连接」；② 手机已自动切回其他 Wi-Fi → 请重新连接相机热点（提示无互联网时选择「保持连接」）。"
-                    else -> "连接相机失败：${lastError?.message ?: "未知错误"}"
+                        "无法连接相机：${e.message ?: "握手失败"}。\n可能原因：① 相机热点已自动关闭 → 请在相机上重新选择「建立 Wi-Fi 连接」；② 手机已自动切回其他 Wi-Fi → 请重新连接相机热点（提示无互联网时选择「保持连接」）。"
+                    else -> "连接相机失败：${e.message ?: "未知错误"}"
                 }
             }
         } finally {
