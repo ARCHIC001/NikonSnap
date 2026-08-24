@@ -186,6 +186,7 @@ class MainViewModel(
             val result = session.connect(ip, info.network)
             result.onSuccess { deviceInfo ->
                 Log.d(TAG, "connected to ${deviceInfo.model}")
+                dev.nikonsnap.ConnectionService.start(appContext)
                 viewModelScope.launch { settings.setLastCamera(ip, info.ssid, deviceInfo.model) }
             }.onFailure { e ->
                 Log.w(TAG, "connect attempt to $ip failed", e)
@@ -218,6 +219,7 @@ class MainViewModel(
 
     fun disconnect() {
         session.disconnect()
+        dev.nikonsnap.ConnectionService.stop(appContext)
     }
 
     fun refreshObjects() {
@@ -264,6 +266,7 @@ class MainViewModel(
 
     override fun onCleared() {
         session.disconnect()
+        dev.nikonsnap.ConnectionService.stop(appContext)
     }
 
     class Factory(private val app: NikonsnapApp) : ViewModelProvider.Factory {
