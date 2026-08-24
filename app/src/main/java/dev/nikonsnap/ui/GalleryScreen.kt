@@ -101,7 +101,7 @@ fun GalleryScreen(
     // Filter/sort state; reset when the folder changes.
     var mediaFilter by remember(folderPath) { mutableStateOf(MediaFilter.ALL) }
     var formatFilter by remember(folderPath, mediaFilter) { mutableStateOf<Int?>(null) }
-    var sortMode by remember(folderPath) { mutableStateOf(SortMode.TIME_DESC) }
+    var sortMode by remember(folderPath) { mutableStateOf(SortMode.TIME_ASC) }
 
     val availableFormats = remember(objects, mediaFilter) {
         objects.map { it.format }.distinct().filter { mediaFilter.matches(it) }.sorted()
