@@ -33,6 +33,14 @@ data class CameraObject(
     }
 }
 
+/** A folder (association) on the camera, e.g. DCIM → 100Z8_01. */
+data class CameraFolder(
+    val handle: Long,
+    val storageId: Long,
+    val name: String,
+    val parentHandle: Long,
+)
+
 /** Connection state machine of the camera session. */
 sealed interface SessionState {
     data object Disconnected : SessionState

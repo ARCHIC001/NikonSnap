@@ -1,9 +1,9 @@
 package dev.nikonsnap.ui
 
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,12 +18,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -37,33 +41,90 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.nikonsnap.camera.CameraFolder
 import dev.nikonsnap.camera.CameraObject
 import dev.nikonsnap.camera.CameraSession
 import dev.nikonsnap.data.TransferJob
 
-/** The photo grid: thumbnails with format badges, multi-select download. */
+/**
+ * Hierarchical gallery: shows folders first; tapping a folder loads only
+ * that folder's photos (on-demand, so thousands of photos stay fast).
+ */
 @Composable
 fun GalleryScreen(
     session: CameraSession,
     objects: List<CameraObject>,
+    folders: List<CameraFolder>,
+    folderPath: List<CameraFolder>,
+    loading: Boolean,
     downloadedHandles: Set<Long>,
     connected: Boolean,
     onDownload: (CameraObject) -> Unit,
     onRefresh: () -> Unit,
+    onEnterFolder: (CameraFolder) -> Unit,
+    onGoUp: () -> Unit,
+    onGoRoot: () -> Unit,
 ) {
     var selection by remember { mutableStateOf<Set<Long>>(emptySet()) }
 
     Column(Modifier.fillMaxSize()) {
+        // Breadcrumb bar: 根 / DCIM / 100Z8_01
         Row(
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .padding(start = 8.dp, end = 8.dp, top = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (folderPath.isNotEmpty()) {
+                IconButton(onClick = onGoUp) {
+                    Icon(Icons.Default.ArrowBack, contentDescription = "上一级")
+                }
+            }
+            androidx.compose.foundation.layout.Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                    androidx.compose.foundation.text.BasicText(
+                        text = "根目录",
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            color = if (folderPath.isEmpty()) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = if (folderPath.isEmpty()) FontWeight.Bold else FontWeight.Normal,
+                        ),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(enabled = folderPath.isNotEmpty()) { onGoRoot() }
+                            .padding(4.dp),
+                    )
+                    folderPath.forEach { folder ->
+                        Text(" / ", style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        androidx.compose.foundation.text.BasicText(
+                            text = folder.name,
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            ),
+                            modifier = Modifier.padding(4.dp),
+                        )
+                    }
+                }
+            }
+
+        // Action row
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "相机照片 · ${objects.size} 张",
-                style = MaterialTheme.typography.titleMedium,
+                text = buildString {
+                    if (folders.isNotEmpty()) append("${folders.size} 个文件夹 · ")
+                    append("${objects.size} 个文件")
+                },
+                style = MaterialTheme.typography.titleSmall,
                 modifier = Modifier.weight(1f),
             )
             if (selection.isNotEmpty()) {
@@ -80,11 +141,19 @@ fun GalleryScreen(
             }
         }
 
-        if (objects.isEmpty()) {
+        if (loading && folders.isEmpty() && objects.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(
-                    if (connected) "正在加载相机照片…\n照片较多时可能需要一点时间"
-                    else "暂无照片\n连接相机后即可浏览",
+                    "正在加载…",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        } else if (folders.isEmpty() && objects.isEmpty()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(
+                    if (connected) "此文件夹为空"
+                    else "暂无内容\n连接相机后即可浏览",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -96,7 +165,10 @@ fun GalleryScreen(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                items(objects, key = { it.handle }) { obj ->
+                items(folders, key = { "f${it.handle}" }) { folder ->
+                    FolderTile(folder = folder, onClick = { onEnterFolder(folder) })
+                }
+                items(objects, key = { "o${it.handle}" }) { obj ->
                     GridItem(
                         obj = obj,
                         selected = obj.handle in selection,
@@ -111,6 +183,34 @@ fun GalleryScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun FolderTile(folder: CameraFolder, onClick: () -> Unit) {
+    Column(
+        Modifier
+            .aspectRatio(1f)
+            .clip(RoundedCornerShape(6.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .clickable(onClick = onClick)
+            .padding(8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Icon(
+            Icons.Default.Folder,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(36.dp),
+        )
+        Spacer(Modifier.size(6.dp))
+        Text(
+            folder.name,
+            style = MaterialTheme.typography.labelMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -176,6 +276,3 @@ private fun GridItem(
         }
     }
 }
-
-private fun downloadedHandles(transfers: List<TransferJob>): Set<Long> =
-    transfers.filter { it.status == TransferJob.STATUS_DONE }.map { it.handle }.toSet()

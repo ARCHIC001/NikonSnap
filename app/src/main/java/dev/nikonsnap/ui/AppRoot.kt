@@ -85,6 +85,9 @@ fun AppRoot(viewModel: MainViewModel, onRequestPermissions: () -> Unit = {}) {
                     Tab.Gallery -> GalleryScreen(
                         session = viewModel.session,
                         objects = uiState.objects,
+                        folders = uiState.folders,
+                        folderPath = uiState.folderPath,
+                        loading = uiState.folderLoading,
                         downloadedHandles = uiState.transfers
                             .filter { it.status == dev.nikonsnap.data.TransferJob.STATUS_DONE }
                             .map { it.handle }
@@ -92,6 +95,9 @@ fun AppRoot(viewModel: MainViewModel, onRequestPermissions: () -> Unit = {}) {
                         connected = uiState.sessionState is SessionState.Connected,
                         onDownload = viewModel::download,
                         onRefresh = viewModel::refreshObjects,
+                        onEnterFolder = viewModel::enterFolder,
+                        onGoUp = viewModel::goUp,
+                        onGoRoot = viewModel::goToRoot,
                     )
                     Tab.Transfers -> TransferScreen(
                         transfers = uiState.transfers,

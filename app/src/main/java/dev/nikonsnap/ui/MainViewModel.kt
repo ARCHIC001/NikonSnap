@@ -39,6 +39,9 @@ data class AppUiState(
     val onWifi: Boolean = false,
     val sessionState: SessionState = SessionState.Disconnected,
     val objects: List<CameraObject> = emptyList(),
+    val folders: List<dev.nikonsnap.camera.CameraFolder> = emptyList(),
+    val folderPath: List<dev.nikonsnap.camera.CameraFolder> = emptyList(),
+    val folderLoading: Boolean = false,
     val battery: Int? = null,
     val lastSsid: String? = null,
     val lastIp: String? = null,
@@ -75,9 +78,13 @@ class MainViewModel(
         viewModelScope, SharingStarted.Eagerly, AppSettings()
     )
 
-    private val sessionFlow = combine(
-        session.state, session.objects, session.battery,
-    ) { s, o, b -> Triple(s, o, b) }
+    private val sessionCore = combine(
+        session.state, session.objects, session.folders, session.folderPath, session.folderLoading,
+    ) { s, o, f, p, l -> Quintuple(s, o, f, p, l) }
+
+    private val sessionFlow = combine(sessionCore, session.battery) { (s, o, f, p, l), b ->
+        Sextuple(s, o, f, p, l, b)
+    }
 
     private val miscFlow = combine(
         settingsFlow, _connectingInProgress, _errorMessage, dao.observeAll(),
@@ -85,12 +92,15 @@ class MainViewModel(
 
     val uiState: StateFlow<AppUiState> = combine(
         _wifiInfo, sessionFlow, miscFlow,
-    ) { wifi, (s, o, b), (st, c, e, t) ->
+    ) { wifi, (s, o, f, p, l, b), (st, c, e, t) ->
         AppUiState(
             wifiSsid = wifi?.ssid,
             onWifi = wifi?.network != null,
             sessionState = s,
             objects = o,
+            folders = f,
+            folderPath = p,
+            folderLoading = l,
             battery = b,
             lastSsid = st.lastCameraSsid,
             lastIp = st.lastCameraIp,
@@ -204,7 +214,19 @@ class MainViewModel(
     }
 
     fun refreshObjects() {
-        viewModelScope.launch { session.refreshObjects(force = true) }
+        viewModelScope.launch { session.refreshCurrentFolder(force = true) }
+    }
+
+    fun enterFolder(folder: dev.nikonsnap.camera.CameraFolder) {
+        session.enterFolder(folder)
+    }
+
+    fun goUp() {
+        session.goUp()
+    }
+
+    fun goToRoot() {
+        session.goToRoot()
     }
 
     fun download(obj: CameraObject) {
@@ -251,6 +273,14 @@ class MainViewModel(
     }
 
     private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
+
+    private data class Quintuple<A, B, C, D, E>(
+        val a: A, val b: B, val c: C, val d: D, val e: E,
+    )
+
+    private data class Sextuple<A, B, C, D, E, F>(
+        val a: A, val b: B, val c: C, val d: D, val e: E, val f: F,
+    )
 
     companion object {
         private const val TAG = "Nikonsnap"

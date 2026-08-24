@@ -118,9 +118,9 @@ class CameraSession(
             // gallery fills in progressively.
             scope.launch {
                 try {
-                    refreshObjects()
+                    refreshCurrentFolder()
                 } catch (e: Exception) {
-                    Log.e(TAG, "background refreshObjects failed", e)
+                    Log.e(TAG, "background refreshCurrentFolder failed", e)
                 }
             }
             info
@@ -180,7 +180,7 @@ class CameraSession(
                         serial = "",
                         battery = null,
                     )
-                    refreshObjects()
+                    refreshCurrentFolder()
                     return@launch
                 }
                 attempt++
@@ -222,123 +222,99 @@ class CameraSession(
     private fun onCameraEvent(event: PtpEvent) {
         when (event.code) {
             PtpEventCode.OBJECT_ADDED, PtpEventCode.OBJECT_REMOVED -> {
-                scope.launch { refreshObjects() }
+                scope.launch { refreshCurrentFolder() }
             }
         }
     }
 
-    /**
-     * Re-enumerates the camera's objects; only fetches ObjectInfo for handles
-     * that are new or changed, so repeated refreshes stay cheap.
-     */
-    suspend fun refreshObjects(force: Boolean = false) {
+    // ------------------------------------------------------------------
+    // Hierarchical browsing: folders first, photos loaded on demand.
+    // ------------------------------------------------------------------
+
+    /** Current folder breadcrumb; empty = camera root. */
+    private val _folderPath = MutableStateFlow<List<CameraFolder>>(emptyList())
+    val folderPath: StateFlow<List<CameraFolder>> = _folderPath.asStateFlow()
+
+    private val _folders = MutableStateFlow<List<CameraFolder>>(emptyList())
+    val folders: StateFlow<List<CameraFolder>> = _folders.asStateFlow()
+
+    private val _folderLoading = MutableStateFlow(false)
+    val folderLoading: StateFlow<Boolean> = _folderLoading.asStateFlow()
+
+    private val currentParent: Long
+        get() = _folderPath.value.lastOrNull()?.handle ?: PtpSelect.ROOT_PARENT
+
+    private val currentStorage: Long
+        get() = _folderPath.value.lastOrNull()?.storageId ?: PtpSelect.ALL_STORAGES
+
+    /** Loads the current folder: sub-folders first, then its photos/videos. */
+    suspend fun refreshCurrentFolder(force: Boolean = false) {
         val c = client ?: return
         if (refreshing) return
         refreshing = true
+        _folderLoading.value = true
         try {
-            Log.d(TAG, "refreshObjects: collecting handles")
-            val existing = _objects.value.associateBy { it.handle }
-            val collected = mutableListOf<CameraObject>()
-            collectObjects(c, PtpSelect.ALL_STORAGES, PtpSelect.ROOT_PARENT, collected, depth = 0)
-            Log.d(TAG, "refreshObjects: collected ${collected.size} objects")
+            val storage = currentStorage
+            val parent = currentParent
+            Log.d(TAG, "list folder: storage=$storage parent=$parent path=${_folderPath.value.joinToString("/") { it.name }}")
+            val handles = c.getObjectHandles(storage, PtpSelect.ALL_FORMATS, parent)
 
-            val infos = withContext(Dispatchers.IO) {
-                collected.mapNotNull { obj ->
-                    if (!force && existing.containsKey(obj.handle)) {
-                        existing[obj.handle]
+            val subFolders = mutableListOf<CameraFolder>()
+            val photos = mutableListOf<CameraObject>()
+            val existing = _objects.value.associateBy { it.handle }
+
+            for (h in handles) {
+                try {
+                    val info = objectInfo(c, h) ?: continue
+                    if (info.isAssociation) {
+                        subFolders.add(CameraFolder(h, info.storageId, info.filename, parent))
                     } else {
-                        try {
-                            // Fetch the raw dataset so we can inspect what the
-                            // camera actually returns for this body.
-                            val buf = java.io.ByteArrayOutputStream()
-                            c.transact(dev.nikonsnap.ptpip.PtpOp.GET_OBJECT_INFO, longArrayOf(obj.handle), dataIn = buf)
-                            val raw = buf.toByteArray()
-                            val info = dev.nikonsnap.ptpip.ObjectInfoParser.parse(raw)
-                            Log.d(TAG, "getObjectInfo(handle=${obj.handle}): format=0x%04x file=%s size=%d".format(
-                                info.objectFormat, info.filename, info.objectCompressedSize))
-                            if (info.isAssociation) null
-                            else CameraObject.fromObjectInfo(obj.handle, info)
-                        } catch (e: PtpException) {
-                            if (e.responseCode == PtpRc.ACCESS_DENIED) {
-                                Log.w(TAG, "getObjectInfo(handle=${obj.handle}) -> AccessDenied")
-                                null
-                            } else throw e
-                        }
+                        photos.add(CameraObject.fromObjectInfo(h, info))
                     }
+                } catch (e: PtpException) {
+                    if (e.responseCode == PtpRc.ACCESS_DENIED) {
+                        Log.w(TAG, "getObjectInfo(handle=$h) -> AccessDenied")
+                    } else throw e
                 }
             }
-            Log.d(TAG, "refreshObjects: resolved ${infos.size} objects")
-            _objects.value = infos.sortedByDescending { it.handle }
-        } catch (e: PtpException) {
-            Log.w(TAG, "refreshObjects: ptp error ${e.responseCode} on op ${e.opCode}", e)
-            if (e.responseCode == PtpRc.SESSION_NOT_OPEN) {
-                // client auto-recovers; next refresh will succeed
-            }
+            subFolders.sortBy { it.name }
+            photos.sortByDescending { it.handle }
+            Log.d(TAG, "list folder done: ${subFolders.size} folders, ${photos.size} objects")
+            _folders.value = subFolders
+            _objects.value = photos
         } catch (e: Exception) {
-            Log.e(TAG, "refreshObjects failed", e)
+            Log.e(TAG, "refreshCurrentFolder failed", e)
         } finally {
+            _folderLoading.value = false
             refreshing = false
         }
     }
 
-    /**
-     * Collects photo/video objects from the camera.
-     *
-     * Preferred path: GetObjectHandles with parent=0 (PTP: "all objects in
-     * the store", including nested folders) — one round-trip instead of a
-     * recursive walk, which Z8 firmware answers very slowly. Falls back to a
-     * recursive directory walk if the flat query is unsupported/empty.
-     */
-    private suspend fun collectObjects(
-        c: dev.nikonsnap.ptpip.PtpIpClient,
-        storageId: Long,
-        parent: Long,
-        out: MutableList<CameraObject>,
-        depth: Int,
-    ) {
-        if (depth > 8) return
-        val flat = try {
-            if (parent == PtpSelect.ROOT_PARENT && depth == 0) {
-                c.getObjectHandles(PtpSelect.ALL_STORAGES, PtpSelect.ALL_FORMATS, 0L)
-            } else null
-        } catch (e: Exception) {
-            Log.w(TAG, "flat object query failed: ${e.message}; falling back to recursion")
-            null
-        }
-        if (flat != null && flat.isNotEmpty()) {
-            for (h in flat) {
-                try {
-                    val info = objectInfo(c, h) ?: continue
-                    if (info.isAssociation) continue
-                    out.add(CameraObject.fromObjectInfo(h, info))
-                } catch (e: Exception) {
-                    Log.w(TAG, "object info failed for handle=$h: ${e.message}")
-                }
-            }
-            return
-        }
+    /** Navigates into a folder. */
+    fun enterFolder(folder: CameraFolder) {
+        if (_folderPath.value.any { it.handle == folder.handle }) return
+        _folderPath.value = _folderPath.value + folder
+        _folders.value = emptyList()
+        _objects.value = emptyList()
+        scope.launch { refreshCurrentFolder() }
+    }
 
-        // Fallback: recursive directory walk.
-        val handles = try {
-            c.getObjectHandles(storageId, PtpSelect.ALL_FORMATS, parent)
-        } catch (e: Exception) {
-            Log.w(TAG, "getObjectHandles(storage=$storageId parent=$parent) failed: ${e.message}")
-            return
-        }
-        for (h in handles) {
-            try {
-                val info = objectInfo(c, h) ?: continue
-                if (info.isAssociation) {
-                    collectObjects(c, info.storageId, h, out, depth + 1)
-                } else {
-                    out.add(CameraObject.fromObjectInfo(h, info))
-                }
-            } catch (e: PtpException) {
-                if (e.responseCode == PtpRc.ACCESS_DENIED) {
-                    Log.w(TAG, "getObjectInfo(handle=$h) -> AccessDenied")
-                } else throw e
-            }
-        }
+    /** Navigates up one level (or to the camera root). */
+    fun goUp() {
+        val path = _folderPath.value
+        if (path.isEmpty()) return
+        _folderPath.value = path.dropLast(1)
+        _folders.value = emptyList()
+        _objects.value = emptyList()
+        scope.launch { refreshCurrentFolder() }
+    }
+
+    fun goToRoot() {
+        if (_folderPath.value.isEmpty()) return
+        _folderPath.value = emptyList()
+        _folders.value = emptyList()
+        _objects.value = emptyList()
+        scope.launch { refreshCurrentFolder() }
     }
 
     private suspend fun objectInfo(
