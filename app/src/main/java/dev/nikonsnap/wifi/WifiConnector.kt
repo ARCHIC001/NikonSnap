@@ -6,12 +6,9 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.wifi.WifiManager
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
-import kotlinx.coroutines.withContext
-import java.net.Socket
 
 /** The Wi-Fi network the phone is currently on (or null when not on Wi-Fi). */
 data class CameraWifiInfo(
@@ -84,28 +81,22 @@ class WifiConnector(context: Context) {
             ?.gateway
             ?.hostAddress
         val ssid = try {
-            wifiManager.connectionInfo?.ssid?.removeSurrounding("\"")
+            // Some ROMs (MIUI) return the literal string "<unknown ssid>"
+            // instead of null when the SSID is not exposed to the app.
+            wifiManager.connectionInfo?.ssid
+                ?.removeSurrounding("\"")
+                ?.takeUnless { it.isBlank() || it == UNKNOWN_SSID }
         } catch (_: Exception) {
             null
         }
         return CameraWifiInfo(ssid, gateway, active)
     }
 
-    /** Binds a socket to the Wi-Fi network so camera traffic never falls back
-     *  to cellular even when the phone keeps a cellular default route. */
-    suspend fun bindSocketToNetwork(network: Network?, socket: Socket): Boolean =
-        withContext(Dispatchers.IO) {
-            if (network == null) return@withContext false
-            try {
-                network.bindSocket(socket)
-                true
-            } catch (_: Exception) {
-                false
-            }
-        }
-
     companion object {
         /** Default SSID prefix of Nikon camera hotspots (user-changeable on the body). */
         const val NIKON_SSID_PREFIX = "NIKON_"
+
+        /** Literal returned by WifiInfo.getSSID() when the SSID is unavailable. */
+        private const val UNKNOWN_SSID = "<unknown ssid>"
     }
 }

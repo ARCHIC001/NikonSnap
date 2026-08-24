@@ -129,13 +129,14 @@ class MainViewModel(
     }
 
     // One-shot blind attempt guard (SSID hidden by ROM): at most once per
-    // gateway per 15 s, so we never hammer the camera.
+    // gateway per 5 s — the camera hotspot only lives ~1 minute, so retries
+    // must be quick without hammering the camera.
     private var lastBlindGateway: String? = null
     private var lastBlindTime: Long = 0
 
     private suspend fun maybeBlindConnect(info: CameraWifiInfo) {
         val now = System.currentTimeMillis()
-        if (info.gateway == lastBlindGateway && now - lastBlindTime < 15_000) return
+        if (info.gateway == lastBlindGateway && now - lastBlindTime < 5_000) return
         lastBlindGateway = info.gateway
         lastBlindTime = now
         Log.d(TAG, "blind connect attempt (SSID hidden by ROM), gateway=${info.gateway}")
