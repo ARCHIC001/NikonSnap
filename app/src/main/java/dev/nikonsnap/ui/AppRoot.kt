@@ -1,5 +1,7 @@
 package dev.nikonsnap.ui
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudDownload
@@ -62,35 +64,39 @@ fun AppRoot(viewModel: MainViewModel) {
             },
             snackbarHost = { SnackbarHost(snackbar) },
         ) { padding ->
-            when (currentTab) {
-                Tab.Connect -> ConnectScreen(
-                    wifiSsid = uiState.wifiSsid,
-                    onCameraNetwork = uiState.onCameraNetwork,
-                    sessionState = uiState.sessionState,
-                    battery = uiState.battery,
-                    connecting = uiState.connectingInProgress ||
-                        uiState.sessionState is SessionState.Connecting ||
-                        uiState.sessionState is SessionState.Discovering,
-                    onConnect = viewModel::connect,
-                    onDisconnect = viewModel::disconnect,
-                    onReconnect = viewModel::reconnectCamera,
-                    onOpenWifiSettings = viewModel::openWifiSettings,
-                )
-                Tab.Gallery -> GalleryScreen(
-                    session = viewModel.session,
-                    objects = uiState.objects,
-                    downloadedHandles = uiState.transfers
-                        .filter { it.status == dev.nikonsnap.data.TransferJob.STATUS_DONE }
-                        .map { it.handle }
-                        .toSet(),
-                    onDownload = viewModel::download,
-                    onRefresh = viewModel::refreshObjects,
-                )
-                Tab.Transfers -> TransferScreen(
-                    transfers = uiState.transfers,
-                    onRetry = viewModel::retryTransfer,
-                    onCancel = viewModel::cancelTransfer,
-                )
+            // Apply the scaffold's system-bar insets so content never overlaps
+            // the status bar / navigation bar (edge-to-edge).
+            Box(Modifier.fillMaxSize().padding(padding)) {
+                when (currentTab) {
+                    Tab.Connect -> ConnectScreen(
+                        wifiSsid = uiState.wifiSsid,
+                        onCameraNetwork = uiState.onCameraNetwork,
+                        sessionState = uiState.sessionState,
+                        battery = uiState.battery,
+                        connecting = uiState.connectingInProgress ||
+                            uiState.sessionState is SessionState.Connecting ||
+                            uiState.sessionState is SessionState.Discovering,
+                        onConnect = viewModel::connect,
+                        onDisconnect = viewModel::disconnect,
+                        onReconnect = viewModel::reconnectCamera,
+                        onOpenWifiSettings = viewModel::openWifiSettings,
+                    )
+                    Tab.Gallery -> GalleryScreen(
+                        session = viewModel.session,
+                        objects = uiState.objects,
+                        downloadedHandles = uiState.transfers
+                            .filter { it.status == dev.nikonsnap.data.TransferJob.STATUS_DONE }
+                            .map { it.handle }
+                            .toSet(),
+                        onDownload = viewModel::download,
+                        onRefresh = viewModel::refreshObjects,
+                    )
+                    Tab.Transfers -> TransferScreen(
+                        transfers = uiState.transfers,
+                        onRetry = viewModel::retryTransfer,
+                        onCancel = viewModel::cancelTransfer,
+                    )
+                }
             }
         }
     }
