@@ -231,7 +231,10 @@ class CameraSession(
                             if (info.isAssociation) null
                             else CameraObject.fromObjectInfo(handle, info)
                         } catch (e: PtpException) {
-                            if (e.responseCode == PtpRc.ACCESS_DENIED) null else throw e
+                            if (e.responseCode == PtpRc.ACCESS_DENIED) {
+                                Log.w(TAG, "getObjectInfo(handle=$handle) -> AccessDenied")
+                                null
+                            } else throw e
                         }
                     }
                 }

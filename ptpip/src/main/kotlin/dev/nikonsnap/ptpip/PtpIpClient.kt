@@ -181,8 +181,13 @@ class PtpIpClient(
 
     private fun startEventThread(socket: Socket) {
         val thread = Thread {
-            val input: InputStream = socket.getInputStream()
             try {
+                // The event connection is idle by design: the camera only
+                // sends packets when something happens. A read timeout here
+                // must NEVER be treated as a dead link — that previously made
+                // us tear down a healthy session after ~10 s of quiet.
+                socket.soTimeout = 0
+                val input: InputStream = socket.getInputStream()
                 while (!closed.get() && isConnected) {
                     val packet = PtpIpPacket.readFrom(input)
                     lastActivityMs = System.currentTimeMillis()
