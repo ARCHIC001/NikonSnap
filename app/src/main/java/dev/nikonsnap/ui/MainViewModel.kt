@@ -169,10 +169,10 @@ class MainViewModel(
             _errorMessage.value = "当前 Wi-Fi（${info.ssid}）不是相机热点。请连接相机 SSID（如 ${WifiConnector.NIKON_SSID_PREFIX}…），或点下方按钮打开系统 Wi-Fi 设置。"
             return
         }
-        viewModelScope.launch { autoConnect(info) }
+        viewModelScope.launch { autoConnect(info, fromUser = true) }
     }
 
-    private suspend fun autoConnect(info: CameraWifiInfo) {
+    private suspend fun autoConnect(info: CameraWifiInfo, fromUser: Boolean = false) {
         if (_connectingInProgress.value || session.isConnected) return
         _connectingInProgress.value = true
         lastAutoAttemptTime = System.currentTimeMillis()
@@ -187,7 +187,11 @@ class MainViewModel(
                 viewModelScope.launch { settings.setLastCamera(ip, info.ssid, deviceInfo.model) }
             }.onFailure { e ->
                 Log.w(TAG, "connect attempt to $ip failed", e)
-                _errorMessage.value = when (e) {
+                // Background auto-attempts fail silently (the camera may still
+                // be waking up; the user's own tap is the authoritative try).
+                // Only surface errors for explicit user actions.
+                if (fromUser) {
+                    _errorMessage.value = when (e) {
                     is PtpCameraBusyException ->
                         e.message ?: "相机正被其他应用占用（请退出 SnapBridge 等应用）"
                     is java.net.ConnectException ->
