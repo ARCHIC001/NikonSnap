@@ -232,6 +232,9 @@ class PtpIpClient(
 
     /**
      * Runs one PTP transaction, serialized against all other transactions.
+     * All socket I/O happens on Dispatchers.IO — never on the caller's thread
+     * (a NetworkOnMainThreadException here previously killed the session the
+     * camera had just accepted, which made the camera drop its hotspot).
      *
      * @param dataIn streams the data phase to this sink (null = discard);
      *        PTP datasets for GetObject/GetThumb/etc are delivered chunk by chunk.
@@ -241,20 +244,22 @@ class PtpIpClient(
         params: LongArray = LongArray(0),
         dataOut: ByteArray? = null,
         dataIn: OutputStream? = null,
-    ): OperationResponse = txnLock.withLock {
-        try {
-            transactLocked(op, params, dataOut, dataIn)
-        } catch (e: PtpException) {
-            // Transparent session re-open on idle drops.
-            if (op != PtpOp.OPEN_SESSION && e.responseCode == PtpRc.SESSION_NOT_OPEN && isConnected) {
-                try {
-                    openSessionInternal(1)
-                    return@withLock transactLocked(op, params, dataOut, dataIn)
-                } catch (_: Exception) {
-                    throw e
+    ): OperationResponse = withContext(Dispatchers.IO) {
+        txnLock.withLock {
+            try {
+                transactLocked(op, params, dataOut, dataIn)
+            } catch (e: PtpException) {
+                // Transparent session re-open on idle drops.
+                if (op != PtpOp.OPEN_SESSION && e.responseCode == PtpRc.SESSION_NOT_OPEN && isConnected) {
+                    try {
+                        openSessionInternal(1)
+                        return@withLock transactLocked(op, params, dataOut, dataIn)
+                    } catch (_: Exception) {
+                        throw e
+                    }
                 }
+                throw e
             }
-            throw e
         }
     }
 
@@ -368,7 +373,7 @@ class PtpIpClient(
     }
 
     /** Graceful close: best-effort CloseSession then close both sockets. */
-    suspend fun close() {
+    suspend fun close() = withContext(Dispatchers.IO) {
         if (closed.compareAndSet(false, true)) {
             try {
                 if (cmdSocket != null) {
