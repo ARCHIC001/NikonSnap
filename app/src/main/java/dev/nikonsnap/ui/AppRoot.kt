@@ -64,7 +64,8 @@ fun AppRoot(viewModel: MainViewModel) {
         ) { padding ->
             when (currentTab) {
                 Tab.Connect -> ConnectScreen(
-                    wifiState = uiState.wifiState,
+                    wifiSsid = uiState.wifiSsid,
+                    onCameraNetwork = uiState.onCameraNetwork,
                     sessionState = uiState.sessionState,
                     battery = uiState.battery,
                     connecting = uiState.connectingInProgress ||
@@ -73,6 +74,7 @@ fun AppRoot(viewModel: MainViewModel) {
                     onConnect = viewModel::connect,
                     onDisconnect = viewModel::disconnect,
                     onReconnect = viewModel::reconnectCamera,
+                    onOpenWifiSettings = viewModel::openWifiSettings,
                 )
                 Tab.Gallery -> GalleryScreen(
                     session = viewModel.session,

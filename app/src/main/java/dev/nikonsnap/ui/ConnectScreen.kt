@@ -1,6 +1,5 @@
 package dev.nikonsnap.ui
 
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -29,18 +28,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.nikonsnap.camera.SessionState
-import dev.nikonsnap.wifi.WifiConnectionState
 
-/** Landing screen: connection status, the big connect button and a setup guide. */
+/** Landing screen: current Wi-Fi, camera session status, guided actions. */
 @Composable
 fun ConnectScreen(
-    wifiState: WifiConnectionState,
+    wifiSsid: String?,
+    onCameraNetwork: Boolean,
     sessionState: SessionState,
     battery: Int?,
     connecting: Boolean,
     onConnect: () -> Unit,
     onDisconnect: () -> Unit,
     onReconnect: () -> Unit,
+    onOpenWifiSettings: () -> Unit,
 ) {
     Column(
         Modifier
@@ -74,7 +74,7 @@ fun ConnectScreen(
             Column(Modifier.padding(16.dp)) {
                 StatusLine(
                     label = "Wi-Fi",
-                    detail = wifiDetail(wifiState),
+                    detail = wifiSsid ?: "未连接 Wi-Fi",
                     icon = { Icon(Icons.Default.Wifi, null, Modifier.size(20.dp)) },
                 )
                 Spacer(Modifier.height(8.dp))
@@ -118,7 +118,23 @@ fun ConnectScreen(
                 Spacer(Modifier.height(8.dp))
                 Text("连接中断，第 ${sessionState.attempt} 次重连…")
             }
+            onCameraNetwork -> {
+                // On the camera hotspot but session not up yet
+                Button(onClick = onConnect, modifier = Modifier.fillMaxWidth()) {
+                    Text("连接相机")
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "已连接到相机热点，点击上方按钮建立连接",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             else -> {
+                OutlinedButton(onClick = onOpenWifiSettings, modifier = Modifier.fillMaxWidth()) {
+                    Text("打开系统 Wi-Fi 设置")
+                }
+                Spacer(Modifier.height(8.dp))
                 Button(onClick = onConnect, modifier = Modifier.fillMaxWidth()) {
                     Text("连接相机")
                 }
@@ -141,9 +157,9 @@ fun ConnectScreen(
                 Spacer(Modifier.height(4.dp))
                 Text("2. 相机屏幕将显示 SSID 与密码")
                 Spacer(Modifier.height(4.dp))
-                Text("3. 点击上方「连接相机」，在系统对话框中选择相机 SSID 并输入密码")
+                Text("3. 手机：系统 Wi-Fi 设置 → 选择相机 SSID → 输入密码")
                 Spacer(Modifier.height(4.dp))
-                Text("4. 连接成功后自动进入相册浏览")
+                Text("4. 返回本应用，自动检测到相机热点并建立连接")
                 Spacer(Modifier.height(8.dp))
                 Text(
                     "提示：连接相机热点期间手机无法访问互联网，属正常现象。",
@@ -167,15 +183,6 @@ private fun StatusLine(
         Text("$label：", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
         Text(detail, style = MaterialTheme.typography.bodyMedium)
     }
-}
-
-private fun wifiDetail(state: WifiConnectionState): String = when (state) {
-    WifiConnectionState.Idle -> "未连接"
-    WifiConnectionState.Requesting -> "等待选择网络…"
-    WifiConnectionState.Connecting -> "连接中…"
-    is WifiConnectionState.Connected -> state.ssid ?: "已连接相机热点"
-    is WifiConnectionState.Failed -> "连接失败"
-    WifiConnectionState.UserCancelled -> "未选择网络"
 }
 
 private fun sessionDetail(state: SessionState): String = when (state) {

@@ -1,15 +1,11 @@
 package dev.nikonsnap.wifi
 
-import android.Manifest
 import android.content.Context
-import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
-import android.net.wifi.WifiNetworkSpecifier
-import android.os.Build
-import androidx.core.content.ContextCompat
+import android.net.wifi.WifiManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -17,88 +13,79 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.withContext
 import java.net.Socket
 
-sealed interface WifiConnectionState {
-    data object Idle : WifiConnectionState
-    data object Requesting : WifiConnectionState
-    data object Connecting : WifiConnectionState
-    data class Connected(val network: Network, val ssid: String?) : WifiConnectionState
-    data class Failed(val message: String) : WifiConnectionState
-    data object UserCancelled : WifiConnectionState
-}
+/** The Wi-Fi network the phone is currently on (or null when not on Wi-Fi). */
+data class CameraWifiInfo(
+    val ssid: String?,
+    val gateway: String?,
+    val network: Network?,
+)
 
 /**
- * Connects the phone to the camera's Wi-Fi hotspot via WifiNetworkSpecifier
- * (API 29+; we are minSdk 33). The camera AP has no internet, so the request
- * explicitly drops the INTERNET capability.
+ * Watches the phone's current Wi-Fi connection. The user connects to the
+ * camera hotspot themselves in the system Wi-Fi settings; the app then
+ * detects it (SSID match), uses the gateway (= the camera in AP mode) for
+ * discovery, and binds all camera sockets to that network.
  */
-class WifiConnector(private val context: Context) {
+class WifiConnector(context: Context) {
 
     private val connectivityManager =
-        context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
 
-    fun hasNearbyWifiPermission(): Boolean =
-        ContextCompat.checkSelfPermission(context, Manifest.permission.NEARBY_WIFI_DEVICES) ==
-            PackageManager.PERMISSION_GRANTED
+    private val wifiManager =
+        context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
 
     /**
-     * Opens the system network-picker dialog filtered by [ssidPrefix] (or any
-     * Wi-Fi network when null) and emits the connection result.
+     * Emits the current Wi-Fi info immediately, then whenever it changes
+     * (connect / disconnect / capabilities). Emits null when not on Wi-Fi.
      */
-    fun connectToCamera(ssidPrefix: String? = "NIKON_"): Flow<WifiConnectionState> = callbackFlow {
-        val specifier = WifiNetworkSpecifier.Builder()
-            .apply {
-                if (ssidPrefix != null) {
-                    setSsidPattern(android.os.PatternMatcher(ssidPrefix, android.os.PatternMatcher.PATTERN_PREFIX))
-                }
-            }
-            .build()
-
+    fun observeWifi(): Flow<CameraWifiInfo?> = callbackFlow {
         val request = NetworkRequest.Builder()
             .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
             .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            .removeCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
             .build()
 
-        var released = false
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                trySend(WifiConnectionState.Connected(network, currentSsid()))
+                trySend(currentWifiInfo())
             }
 
             override fun onLost(network: Network) {
-                trySend(WifiConnectionState.Failed("Wi-Fi 连接已断开"))
-            }
-
-            override fun onUnavailable() {
-                trySend(WifiConnectionState.UserCancelled)
+                trySend(null)
             }
 
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
                 if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
-                    // no-op; keep the callback registered
+                    trySend(currentWifiInfo())
                 }
             }
         }
 
-        connectivityManager.requestNetwork(request, callback)
-        trySend(WifiConnectionState.Requesting)
+        connectivityManager.registerNetworkCallback(request, callback)
+        trySend(currentWifiInfo())
 
         awaitClose {
-            if (!released) {
-                released = true
-                try {
-                    connectivityManager.unregisterNetworkCallback(callback)
-                } catch (_: Exception) {}
-            }
+            try {
+                connectivityManager.unregisterNetworkCallback(callback)
+            } catch (_: Exception) {}
         }
     }
 
-    private fun currentSsid(): String? = try {
-        val wifiManager = context.applicationContext.getSystemService(Context.WIFI_SERVICE)
-            as android.net.wifi.WifiManager
-        wifiManager.connectionInfo?.ssid?.removeSurrounding("\"")
-    } catch (_: Exception) {
-        null
+    /** Snapshot of the current Wi-Fi connection, or null when not on Wi-Fi. */
+    fun currentWifiInfo(): CameraWifiInfo? {
+        val active = connectivityManager.activeNetwork ?: return null
+        val caps = connectivityManager.getNetworkCapabilities(active) ?: return null
+        if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return null
+        val links = connectivityManager.getLinkProperties(active)
+        val gateway = links?.routes
+            ?.firstOrNull { it.hasGateway() }
+            ?.gateway
+            ?.hostAddress
+        val ssid = try {
+            wifiManager.connectionInfo?.ssid?.removeSurrounding("\"")
+        } catch (_: Exception) {
+            null
+        }
+        return CameraWifiInfo(ssid, gateway, active)
     }
 
     /** Binds a socket to the Wi-Fi network so camera traffic never falls back
@@ -115,6 +102,7 @@ class WifiConnector(private val context: Context) {
         }
 
     companion object {
-        const val DEFAULT_SSID_PREFIX = "NIKON_"
+        /** Default SSID prefix of Nikon camera hotspots (user-changeable on the body). */
+        const val NIKON_SSID_PREFIX = "NIKON_"
     }
 }
