@@ -81,7 +81,7 @@ class CameraSession(
         Log.d(TAG, "connect: ip=$ip network=$network")
         return runCatching {
             val c = PtpIpClient(friendlyName = "NikonSnap")
-            c.dialTimeoutMs = 5_000 // camera hotspot windows are short; fail fast and retry
+            c.dialTimeoutMs = 10_000 // match Nikon WMU; cameras answer slowly after waking the radio
             c.onDisconnected = { cause -> onLinkLost(cause) }
             c.onEvent = { ev -> onCameraEvent(ev) }
             if (network != null) {
@@ -175,7 +175,7 @@ class CameraSession(
 
     private suspend fun connectInternal(ip: String): Boolean = runCatching {
         val c = PtpIpClient(friendlyName = "NikonSnap")
-        c.dialTimeoutMs = 5_000
+        c.dialTimeoutMs = 10_000
         c.onDisconnected = { cause -> onLinkLost(cause) }
         c.onEvent = { ev -> onCameraEvent(ev) }
         val net = network

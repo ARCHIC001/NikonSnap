@@ -92,17 +92,20 @@ class PtpIpClient(
 
         val cmd = Socket()
         try {
+            // Bind to the target network BEFORE connect — Android's
+            // Network.bindSocket on an already-connected socket corrupts the
+            // connection (the camera sees the link die and drops its AP).
+            runCatching { socketBinder?.invoke(cmd) }
             cmd.connect(InetSocketAddress(host, port), dialTimeoutMs.toInt())
             tuneSocket(cmd)
-            runCatching { socketBinder?.invoke(cmd) } // bind failure is not fatal
             cmd.soTimeout = dialTimeoutMs.toInt() // handshake must not hang
             val ack = initCommand(cmd)
 
             val evt = Socket()
             try {
+                runCatching { socketBinder?.invoke(evt) }
                 evt.connect(InetSocketAddress(host, port), dialTimeoutMs.toInt())
                 tuneSocket(evt)
-                runCatching { socketBinder?.invoke(evt) }
                 evt.soTimeout = dialTimeoutMs.toInt()
                 initEvent(evt, ack.first)
             } catch (e: Exception) {

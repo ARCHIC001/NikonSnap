@@ -124,6 +124,23 @@ class MainViewModel(
         }
     }
 
+    /** Called after the user answers the runtime permission prompt (MIUI only
+     *  exposes the SSID to apps holding location). Re-reads the network and
+     *  auto-connects if we are on the camera hotspot. */
+    fun onPermissionsResult(granted: Boolean) {
+        Log.d(TAG, "permissions result: granted=$granted")
+        viewModelScope.launch {
+            val info = wifiConnector.currentWifiInfo()
+            _wifiInfo.value = info
+            if (info == null) return@launch
+            if (session.isConnected || _connectingInProgress.value) return@launch
+            val state = uiState.value
+            if (isCameraSsid(info.ssid, state.lastSsid)) {
+                autoConnect(info)
+            }
+        }
+    }
+
     /**
      * User taps "连接相机": one clean, full PTP handshake attempt against the
      * gateway (the camera in AP mode). No probing, no retry loops — a failed

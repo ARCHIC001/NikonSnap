@@ -36,7 +36,7 @@ private enum class Tab(val label: String, val icon: ImageVector) {
 
 /** App shell: three tabs + error snackbar. */
 @Composable
-fun AppRoot(viewModel: MainViewModel) {
+fun AppRoot(viewModel: MainViewModel, onRequestPermissions: () -> Unit = {}) {
     val uiState by viewModel.uiState.collectAsState()
     var currentTab by rememberSaveable { mutableStateOf(Tab.Connect) }
     val snackbar = remember { SnackbarHostState() }
