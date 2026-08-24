@@ -24,7 +24,9 @@ import dev.nikonsnap.wifi.CameraWifiInfo
 import dev.nikonsnap.wifi.WifiConnector
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -74,6 +76,8 @@ class MainViewModel(
     private val _wifiInfo = MutableStateFlow<CameraWifiInfo?>(null)
     private val _connectingInProgress = MutableStateFlow(false)
     private val _errorMessage = MutableStateFlow<String?>(null)
+
+    private var retryJob: Job? = null
 
     private val settingsFlow = settings.settings.stateIn(
         viewModelScope, SharingStarted.Eagerly, AppSettings()
@@ -190,6 +194,10 @@ class MainViewModel(
                 viewModelScope.launch { settings.setLastCamera(ip, info.ssid, deviceInfo.model) }
             }.onFailure { e ->
                 Log.w(TAG, "connect attempt to $ip failed", e)
+                // The camera may still hold a stale session (rejecting new
+                // handshakes with RST); schedule a silent retry once it has
+                // had time to clean up.
+                scheduleSilentRetry()
                 // Background auto-attempts fail silently (the camera may still
                 // be waking up; the user's own tap is the authoritative try).
                 // Only surface errors for explicit user actions.
@@ -199,6 +207,8 @@ class MainViewModel(
                             e.message ?: "相机正被其他应用占用（请退出 SnapBridge 等应用）"
                         is java.net.ConnectException ->
                             "相机未响应（15740 端口无服务）。请在相机上重新选择「建立 Wi-Fi 连接」，然后稍等片刻再试。"
+                        is java.net.SocketException ->
+                            "相机拒绝了连接（可能保留了上次的会话）。请在相机上重新选择「建立 Wi-Fi 连接」，本应用稍后会自动重试。"
                         is PtpTransportException ->
                             "无法连接相机：${e.message ?: "握手失败"}。\n可能原因：① 相机热点已自动关闭 → 请在相机上重新选择「建立 Wi-Fi 连接」；② 手机已自动切回其他 Wi-Fi → 请重新连接相机热点（提示无互联网时选择「保持连接」）。"
                         else -> "连接相机失败：${e.message ?: "未知错误"}"
@@ -207,6 +217,23 @@ class MainViewModel(
             }
         } finally {
             _connectingInProgress.value = false
+        }
+    }
+
+    /** Retries connecting silently ~30 s after a failure, while still on the
+     *  camera hotspot — gives the camera firmware time to drop a stale
+     *  session that rejects new handshakes with RST. */
+    private fun scheduleSilentRetry() {
+        retryJob?.cancel()
+        retryJob = viewModelScope.launch {
+            delay(30_000)
+            val info = _wifiInfo.value ?: return@launch
+            val state = uiState.value
+            if (session.isConnected || _connectingInProgress.value) return@launch
+            if (isCameraSsid(info.ssid, state.lastSsid)) {
+                Log.d(TAG, "scheduled silent retry")
+                autoConnect(info)
+            }
         }
     }
 
@@ -265,6 +292,7 @@ class MainViewModel(
     }
 
     override fun onCleared() {
+        retryJob?.cancel()
         session.disconnect()
         dev.nikonsnap.ConnectionService.stop(appContext)
     }
