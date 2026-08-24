@@ -259,13 +259,14 @@ class CameraSession(
     private val currentStorage: Long
         get() = _folderPath.value.lastOrNull()?.storageId ?: PtpSelect.ALL_STORAGES
 
-    /** Loads the current folder: sub-folders first, then its photos/videos.
-     *  Waits for any in-flight load (which discards its result once the
-     *  browse position changed), then loads; results are written only if the
-     *  position is still the one we started loading for. */
+    /** Loads the current folder in BATCHES: the first batch (folders + first
+     *  photos) appears quickly, later batches fill in progressively. Each
+     *  batch boundary checks whether the user navigated away; if so the load
+     *  stops immediately and lets the new folder's load take over — so going
+     *  back during a slow load never blocks on the old folder finishing. */
     suspend fun refreshCurrentFolder(force: Boolean = false) {
         val c = client ?: return
-        while (refreshing) delay(50)
+        while (refreshing) delay(50) // yield to the in-flight load's current batch
         refreshing = true
         val gen = browseGeneration
         _folderLoading.value = true
@@ -274,38 +275,43 @@ class CameraSession(
             val parent = currentParent
             Log.d(TAG, "list folder: storage=$storage parent=$parent path=${_folderPath.value.joinToString("/") { it.name }}")
             val handles = c.getObjectHandles(storage, PtpSelect.ALL_FORMATS, parent)
+            if (gen != browseGeneration) return
 
             val subFolders = mutableListOf<CameraFolder>()
             val photos = mutableListOf<CameraObject>()
-            val existing = _objects.value.associateBy { it.handle }
-
-            for (h in handles) {
-                try {
-                    val info = objectInfo(c, h) ?: continue
-                    if (info.isAssociation) {
-                        subFolders.add(CameraFolder(h, info.storageId, info.filename, parent))
-                    } else {
-                        photos.add(CameraObject.fromObjectInfo(h, info))
-                    }
-                } catch (e: PtpException) {
-                    if (e.responseCode == PtpRc.ACCESS_DENIED) {
-                        Log.w(TAG, "getObjectInfo(handle=$h) -> AccessDenied")
-                    } else throw e
+            var index = 0
+            while (index < handles.size) {
+                if (gen != browseGeneration) {
+                    Log.d(TAG, "browse position changed during load; discarding remaining ${handles.size - index} objects")
+                    return
                 }
+                val end = minOf(index + BATCH_SIZE, handles.size)
+                for (i in index until end) {
+                    try {
+                        val info = objectInfo(c, handles[i]) ?: continue
+                        if (info.isAssociation) {
+                            subFolders.add(CameraFolder(handles[i], info.storageId, info.filename, parent))
+                        } else {
+                            photos.add(CameraObject.fromObjectInfo(handles[i], info))
+                        }
+                    } catch (e: PtpException) {
+                        if (e.responseCode == PtpRc.ACCESS_DENIED) {
+                            Log.w(TAG, "getObjectInfo(handle=${handles[i]}) -> AccessDenied")
+                        } else throw e
+                    }
+                }
+                index = end
+                // Publish incrementally so the grid fills up as it loads.
+                _folders.value = subFolders.sortedBy { it.name }
+                _objects.value = photos.sortedByDescending { it.handle }
             }
-            subFolders.sortBy { it.name }
-            photos.sortByDescending { it.handle }
             Log.d(TAG, "list folder done: ${subFolders.size} folders, ${photos.size} objects")
-            if (gen != browseGeneration) {
-                Log.d(TAG, "browse position changed during load; discarding result")
-                return
-            }
-            _folders.value = subFolders
-            _objects.value = photos
         } catch (e: Exception) {
             Log.e(TAG, "refreshCurrentFolder failed", e)
         } finally {
-            _folderLoading.value = false
+            if (gen == browseGeneration) {
+                _folderLoading.value = false
+            }
             refreshing = false
         }
     }
@@ -437,5 +443,8 @@ class CameraSession(
 
     companion object {
         private const val TAG = "Nikonsnap"
+
+        /** Objects resolved per incremental batch while listing a folder. */
+        private const val BATCH_SIZE = 15
     }
 }
