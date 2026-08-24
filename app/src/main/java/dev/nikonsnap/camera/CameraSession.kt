@@ -113,12 +113,15 @@ class CameraSession(
                 serial = info.serialNumber,
                 battery = null,
             )
-            // Give the camera firmware a moment to settle before listing.
-            delay(1_500)
-            try {
-                refreshObjects()
-            } catch (e: Exception) {
-                Log.e(TAG, "initial refreshObjects failed", e)
+            // Object listing runs in the background: connecting must never
+            // block on the (slow) enumeration — the UI shows "已连接" and the
+            // gallery fills in progressively.
+            scope.launch {
+                try {
+                    refreshObjects()
+                } catch (e: Exception) {
+                    Log.e(TAG, "background refreshObjects failed", e)
+                }
             }
             info
         }.onFailure { e ->
@@ -279,8 +282,12 @@ class CameraSession(
     }
 
     /**
-     * Walks the object tree: GetObjectHandles on the root returns folders
-     * (DCIM…); recurse into every association until photos/videos are found.
+     * Collects photo/video objects from the camera.
+     *
+     * Preferred path: GetObjectHandles with parent=0 (PTP: "all objects in
+     * the store", including nested folders) — one round-trip instead of a
+     * recursive walk, which Z8 firmware answers very slowly. Falls back to a
+     * recursive directory walk if the flat query is unsupported/empty.
      */
     private suspend fun collectObjects(
         c: dev.nikonsnap.ptpip.PtpIpClient,
@@ -290,6 +297,28 @@ class CameraSession(
         depth: Int,
     ) {
         if (depth > 8) return
+        val flat = try {
+            if (parent == PtpSelect.ROOT_PARENT && depth == 0) {
+                c.getObjectHandles(PtpSelect.ALL_STORAGES, PtpSelect.ALL_FORMATS, 0L)
+            } else null
+        } catch (e: Exception) {
+            Log.w(TAG, "flat object query failed: ${e.message}; falling back to recursion")
+            null
+        }
+        if (flat != null && flat.isNotEmpty()) {
+            for (h in flat) {
+                try {
+                    val info = objectInfo(c, h) ?: continue
+                    if (info.isAssociation) continue
+                    out.add(CameraObject.fromObjectInfo(h, info))
+                } catch (e: Exception) {
+                    Log.w(TAG, "object info failed for handle=$h: ${e.message}")
+                }
+            }
+            return
+        }
+
+        // Fallback: recursive directory walk.
         val handles = try {
             c.getObjectHandles(storageId, PtpSelect.ALL_FORMATS, parent)
         } catch (e: Exception) {
@@ -298,9 +327,7 @@ class CameraSession(
         }
         for (h in handles) {
             try {
-                val buf = java.io.ByteArrayOutputStream()
-                c.transact(dev.nikonsnap.ptpip.PtpOp.GET_OBJECT_INFO, longArrayOf(h), dataIn = buf)
-                val info = dev.nikonsnap.ptpip.ObjectInfoParser.parse(buf.toByteArray())
+                val info = objectInfo(c, h) ?: continue
                 if (info.isAssociation) {
                     collectObjects(c, info.storageId, h, out, depth + 1)
                 } else {
@@ -312,6 +339,15 @@ class CameraSession(
                 } else throw e
             }
         }
+    }
+
+    private suspend fun objectInfo(
+        c: dev.nikonsnap.ptpip.PtpIpClient,
+        handle: Long,
+    ): dev.nikonsnap.ptpip.ObjectInfo? {
+        val buf = java.io.ByteArrayOutputStream()
+        c.transact(dev.nikonsnap.ptpip.PtpOp.GET_OBJECT_INFO, longArrayOf(handle), dataIn = buf)
+        return dev.nikonsnap.ptpip.ObjectInfoParser.parse(buf.toByteArray())
     }
 
     /** Thumbnail with memory + disk cache; falls back gracefully. */

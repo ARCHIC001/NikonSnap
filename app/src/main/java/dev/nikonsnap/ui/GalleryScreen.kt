@@ -48,6 +48,7 @@ fun GalleryScreen(
     session: CameraSession,
     objects: List<CameraObject>,
     downloadedHandles: Set<Long>,
+    connected: Boolean,
     onDownload: (CameraObject) -> Unit,
     onRefresh: () -> Unit,
 ) {
@@ -82,7 +83,8 @@ fun GalleryScreen(
         if (objects.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(
-                    "暂无照片\n下拉刷新或等待新照片",
+                    if (connected) "正在加载相机照片…\n照片较多时可能需要一点时间"
+                    else "暂无照片\n连接相机后即可浏览",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

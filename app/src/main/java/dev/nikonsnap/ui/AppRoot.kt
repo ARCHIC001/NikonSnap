@@ -89,6 +89,7 @@ fun AppRoot(viewModel: MainViewModel, onRequestPermissions: () -> Unit = {}) {
                             .filter { it.status == dev.nikonsnap.data.TransferJob.STATUS_DONE }
                             .map { it.handle }
                             .toSet(),
+                        connected = uiState.sessionState is SessionState.Connected,
                         onDownload = viewModel::download,
                         onRefresh = viewModel::refreshObjects,
                     )
