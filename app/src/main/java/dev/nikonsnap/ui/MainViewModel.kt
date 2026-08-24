@@ -42,6 +42,7 @@ data class AppUiState(
     val folders: List<dev.nikonsnap.camera.CameraFolder> = emptyList(),
     val folderPath: List<dev.nikonsnap.camera.CameraFolder> = emptyList(),
     val folderLoading: Boolean = false,
+    val storages: List<dev.nikonsnap.camera.CameraStorage> = emptyList(),
     val battery: Int? = null,
     val lastSsid: String? = null,
     val lastIp: String? = null,
@@ -91,8 +92,8 @@ class MainViewModel(
     ) { st, c, e, t -> Quad(st, c, e, t) }
 
     val uiState: StateFlow<AppUiState> = combine(
-        _wifiInfo, sessionFlow, miscFlow,
-    ) { wifi, (s, o, f, p, l, b), (st, c, e, t) ->
+        _wifiInfo, sessionFlow, miscFlow, session.storages,
+    ) { wifi, (s, o, f, p, l, b), (st, c, e, t), storages ->
         AppUiState(
             wifiSsid = wifi?.ssid,
             onWifi = wifi?.network != null,
@@ -101,6 +102,7 @@ class MainViewModel(
             folders = f,
             folderPath = p,
             folderLoading = l,
+            storages = storages,
             battery = b,
             lastSsid = st.lastCameraSsid,
             lastIp = st.lastCameraIp,

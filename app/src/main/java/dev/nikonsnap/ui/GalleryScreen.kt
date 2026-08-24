@@ -87,6 +87,7 @@ fun GalleryScreen(
     folders: List<CameraFolder>,
     folderPath: List<CameraFolder>,
     loading: Boolean,
+    storages: List<dev.nikonsnap.camera.CameraStorage>,
     downloadedHandles: Set<Long>,
     connected: Boolean,
     onDownloadSelected: (List<CameraObject>) -> Unit,
@@ -275,8 +276,22 @@ fun GalleryScreen(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                items(folders, key = { "f${it.handle}" }) { folder ->
-                    FolderTile(folder = folder, onClick = { onEnterFolder(folder) })
+                if (folderPath.isEmpty() && storages.isNotEmpty() && folders.isNotEmpty()) {
+                    // Root view: group folders by card slot, storage header per slot.
+                    val byStorage = folders.groupBy { it.storageId }
+                    storages.forEachIndexed { index, storage ->
+                        val slotFolders = byStorage[storage.id] ?: return@forEachIndexed
+                        item(key = "s${storage.id}", span = { GridItemSpan(maxLineSpan) }) {
+                            StorageHeader(slot = index + 1, storage = storage)
+                        }
+                        items(slotFolders, key = { "f${it.handle}" }) { folder ->
+                            FolderTile(folder = folder, onClick = { onEnterFolder(folder) })
+                        }
+                    }
+                } else {
+                    items(folders, key = { "f${it.handle}" }) { folder ->
+                        FolderTile(folder = folder, onClick = { onEnterFolder(folder) })
+                    }
                 }
                 if (dateGroups.isEmpty()) {
                     items(visibleObjects, key = { "o${it.handle}" }) { obj ->
@@ -357,6 +372,33 @@ private fun ObjectGridItem(
     ) {
         CameraThumbnail(session, obj.handle, modifier = Modifier.fillMaxSize())
     }
+}
+
+/** Full-width storage (card slot) separator, e.g. "卡槽 1 · CFexpress Card". */
+@Composable
+private fun StorageHeader(slot: Int, storage: dev.nikonsnap.camera.CameraStorage) {
+    val label = buildString {
+        append("卡槽 $slot")
+        if (storage.description.isNotBlank()) {
+            append(" · ")
+            append(storage.description)
+        }
+        if (storage.volumeLabel.isNotBlank()) {
+            append(" · ")
+            append(storage.volumeLabel)
+        }
+        if (storage.maxBytes > 0) {
+            append(" · ")
+            append(storage.maxGb)
+        }
+    }
+    Text(
+        text = label,
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.primary,
+        fontWeight = FontWeight.Bold,
+        modifier = Modifier.padding(start = 4.dp, top = 8.dp, bottom = 2.dp),
+    )
 }
 
 /** Full-width date separator, e.g. "2026-08-01". */

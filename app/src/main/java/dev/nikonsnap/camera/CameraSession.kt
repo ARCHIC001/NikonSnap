@@ -118,9 +118,10 @@ class CameraSession(
             // gallery fills in progressively.
             scope.launch {
                 try {
+                    loadStorages()
                     refreshCurrentFolder()
                 } catch (e: Exception) {
-                    Log.e(TAG, "background refreshCurrentFolder failed", e)
+                    Log.e(TAG, "background load failed", e)
                 }
             }
             info
@@ -241,6 +242,9 @@ class CameraSession(
     private val _folderLoading = MutableStateFlow(false)
     val folderLoading: StateFlow<Boolean> = _folderLoading.asStateFlow()
 
+    private val _storages = MutableStateFlow<List<CameraStorage>>(emptyList())
+    val storages: StateFlow<List<CameraStorage>> = _storages.asStateFlow()
+
     private val currentParent: Long
         get() = _folderPath.value.lastOrNull()?.handle ?: PtpSelect.ROOT_PARENT
 
@@ -317,6 +321,34 @@ class CameraSession(
         scope.launch { refreshCurrentFolder() }
     }
 
+    /** Reads the card slots: storage IDs + per-card info (description, volume label, capacity). */
+    suspend fun loadStorages() {
+        val c = client ?: return
+        try {
+            val ids = c.getStorageIds()
+            Log.d(TAG, "storage ids: ${ids.toList()}")
+            val list = ids.toList().mapNotNull { id ->
+                try {
+                    val info = c.getStorageInfo(id)
+                    CameraStorage(
+                        id = id,
+                        description = info.storageDescription.trim(),
+                        volumeLabel = info.volumeLabel.trim(),
+                        maxBytes = info.maxCapability,
+                        freeBytes = info.freeSpaceInBytes,
+                    )
+                } catch (e: Exception) {
+                    Log.w(TAG, "getStorageInfo($id) failed: ${e.message}")
+                    null
+                }
+            }
+            Log.d(TAG, "storages: ${list.map { "${it.id}: ${it.description}/${it.volumeLabel}" }}")
+            _storages.value = list
+        } catch (e: Exception) {
+            Log.w(TAG, "loadStorages failed: ${e.message}")
+        }
+    }
+
     private suspend fun objectInfo(
         c: dev.nikonsnap.ptpip.PtpIpClient,
         handle: Long,
@@ -373,6 +405,9 @@ class CameraSession(
             _state.value = SessionState.Disconnected
         }
         _objects.value = emptyList()
+        _folders.value = emptyList()
+        _folderPath.value = emptyList()
+        _storages.value = emptyList()
         _battery.value = null
     }
 

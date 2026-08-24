@@ -88,6 +88,7 @@ fun AppRoot(viewModel: MainViewModel, onRequestPermissions: () -> Unit = {}) {
                         folders = uiState.folders,
                         folderPath = uiState.folderPath,
                         loading = uiState.folderLoading,
+                        storages = uiState.storages,
                         downloadedHandles = uiState.transfers
                             .filter { it.status == dev.nikonsnap.data.TransferJob.STATUS_DONE }
                             .map { it.handle }

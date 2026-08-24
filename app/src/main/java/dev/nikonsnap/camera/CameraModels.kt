@@ -54,3 +54,15 @@ sealed interface SessionState {
     data class Reconnecting(val attempt: Int, val model: String?) : SessionState
     data class Error(val message: String, val retryable: Boolean) : SessionState
 }
+
+/** A storage card (slot) reported by the camera: CFexpress / SD. */
+data class CameraStorage(
+    val id: Long,
+    val description: String,
+    val volumeLabel: String,
+    val maxBytes: Long,
+    val freeBytes: Long,
+) {
+    val maxGb: String
+        get() = "%.0f GB".format(maxBytes / 1_000_000_000.0)
+}
