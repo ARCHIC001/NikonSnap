@@ -37,11 +37,14 @@ class WifiConnector(context: Context) {
     /**
      * Emits the current Wi-Fi info immediately, then whenever it changes
      * (connect / disconnect / capabilities). Emits null when not on Wi-Fi.
+     *
+     * NB: the request must NOT filter on NET_CAPABILITY_INTERNET — camera
+     * hotspots are often classified as having INTERNET by the system, and
+     * removing that capability would exclude them from callbacks entirely.
      */
     fun observeWifi(): Flow<CameraWifiInfo?> = callbackFlow {
         val request = NetworkRequest.Builder()
             .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
-            .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             .build()
 
         val callback = object : ConnectivityManager.NetworkCallback() {

@@ -2,6 +2,7 @@ package dev.nikonsnap.camera
 
 import android.content.Context
 import android.net.Network
+import android.util.Log
 import dev.nikonsnap.ptpip.DeviceInfo
 import dev.nikonsnap.ptpip.PtpCameraBusyException
 import dev.nikonsnap.ptpip.PtpEvent
@@ -77,6 +78,7 @@ class CameraSession(
         lastIp = ip
         this.network = network
         _state.value = SessionState.Connecting
+        Log.d(TAG, "connect: ip=$ip network=$network")
         return runCatching {
             val c = PtpIpClient(friendlyName = "NikonSnap")
             c.onDisconnected = { cause -> onLinkLost(cause) }
@@ -86,8 +88,10 @@ class CameraSession(
                 c.socketBinder = { socket -> network.bindSocket(socket) }
             }
             c.connect(ip)
+            Log.d(TAG, "ptpip handshake ok, connectionName=${c.connectionName}")
             client = c
             val info = c.getDeviceInfo()
+            Log.d(TAG, "device info: model=${info.model} serial=${info.serialNumber}")
             model = info.model
             startBatteryPolling(c)
             _state.value = SessionState.Connected(
@@ -98,6 +102,7 @@ class CameraSession(
             runCatching { refreshObjects() }
             info
         }.onFailure { e ->
+            Log.e(TAG, "connect failed", e)
             client?.close()
             client = null
             _state.value = when (e) {
@@ -271,5 +276,9 @@ class CameraSession(
     fun shutdown() {
         disconnect()
         scope.cancel()
+    }
+
+    companion object {
+        private const val TAG = "Nikonsnap"
     }
 }

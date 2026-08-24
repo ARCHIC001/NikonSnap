@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Network
 import android.provider.Settings
+import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -33,6 +34,7 @@ import kotlinx.coroutines.launch
 /** UI state for the whole app. */
 data class AppUiState(
     val wifiSsid: String? = null,
+    val onWifi: Boolean = false,
     val sessionState: SessionState = SessionState.Disconnected,
     val objects: List<CameraObject> = emptyList(),
     val battery: Int? = null,
@@ -84,6 +86,7 @@ class MainViewModel(
     ) { wifi, (s, o, b), (st, c, e, t) ->
         AppUiState(
             wifiSsid = wifi?.ssid,
+            onWifi = wifi?.network != null,
             sessionState = s,
             objects = o,
             battery = b,
@@ -101,20 +104,40 @@ class MainViewModel(
             engine.recoverInterrupted()
         }
         // Watch the Wi-Fi connection: whenever the phone lands on the camera
-        // hotspot, discover and connect automatically.
+        // hotspot, discover and connect automatically. The camera is detected
+        // by SSID (NIKON_ prefix or last-known SSID) OR by probing the gateway
+        // for a PTP/IP responder on port 15740 — the latter covers ROMs that
+        // hide the SSID from apps.
         viewModelScope.launch {
             wifiConnector.observeWifi().collect { info ->
                 _wifiInfo.value = info
+                if (info == null) return@collect
+                if (session.isConnected || _connectingInProgress.value) return@collect
                 val state = uiState.value
-                if (info != null &&
-                    isCameraSsid(info.ssid, state.lastSsid) &&
-                    !session.isConnected &&
-                    !_connectingInProgress.value
-                ) {
+                val cameraSsid = isCameraSsid(info.ssid, state.lastSsid)
+                val cameraGateway = if (!cameraSsid) gatewayLooksLikeCamera(info.gateway) else true
+                Log.d(TAG, "wifi changed: ssid=${info.ssid} gateway=${info.gateway} cameraSsid=$cameraSsid cameraGateway=$cameraGateway")
+                if (cameraSsid || cameraGateway) {
                     autoConnect(info)
                 }
             }
         }
+    }
+
+    // Gateway probe result cache: repeated capabilities callbacks fire often,
+    // avoid hammering the camera port.
+    private var lastProbeGateway: String? = null
+    private var lastProbeTime: Long = 0
+    private var lastProbeResult: Boolean = false
+
+    private suspend fun gatewayLooksLikeCamera(gateway: String?): Boolean {
+        if (gateway == null) return false
+        val now = System.currentTimeMillis()
+        if (gateway == lastProbeGateway && now - lastProbeTime < 3_000) return lastProbeResult
+        lastProbeGateway = gateway
+        lastProbeTime = now
+        lastProbeResult = discovery.probe(gateway, 800)
+        return lastProbeResult
     }
 
     /**
@@ -223,4 +246,8 @@ class MainViewModel(
     }
 
     private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
+
+    companion object {
+        private const val TAG = "Nikonsnap"
+    }
 }

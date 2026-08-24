@@ -70,6 +70,7 @@ fun AppRoot(viewModel: MainViewModel) {
                 when (currentTab) {
                     Tab.Connect -> ConnectScreen(
                         wifiSsid = uiState.wifiSsid,
+                        onWifi = uiState.onWifi,
                         onCameraNetwork = uiState.onCameraNetwork,
                         sessionState = uiState.sessionState,
                         battery = uiState.battery,

@@ -33,6 +33,7 @@ import dev.nikonsnap.camera.SessionState
 @Composable
 fun ConnectScreen(
     wifiSsid: String?,
+    onWifi: Boolean,
     onCameraNetwork: Boolean,
     sessionState: SessionState,
     battery: Int?,
@@ -74,7 +75,7 @@ fun ConnectScreen(
             Column(Modifier.padding(16.dp)) {
                 StatusLine(
                     label = "Wi-Fi",
-                    detail = wifiSsid ?: "未连接 Wi-Fi",
+                    detail = wifiDetail(wifiSsid, onWifi),
                     icon = { Icon(Icons.Default.Wifi, null, Modifier.size(20.dp)) },
                 )
                 Spacer(Modifier.height(8.dp))
@@ -183,6 +184,12 @@ private fun StatusLine(
         Text("$label：", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
         Text(detail, style = MaterialTheme.typography.bodyMedium)
     }
+}
+
+private fun wifiDetail(ssid: String?, onWifi: Boolean): String = when {
+    ssid != null -> ssid
+    onWifi -> "已连接 Wi-Fi（系统未提供 SSID）"
+    else -> "未连接 Wi-Fi"
 }
 
 private fun sessionDetail(state: SessionState): String = when (state) {

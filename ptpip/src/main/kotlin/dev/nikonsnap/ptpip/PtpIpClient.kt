@@ -94,7 +94,7 @@ class PtpIpClient(
         try {
             cmd.connect(InetSocketAddress(host, port), dialTimeoutMs.toInt())
             tuneSocket(cmd)
-            socketBinder?.invoke(cmd)
+            runCatching { socketBinder?.invoke(cmd) } // bind failure is not fatal
             cmd.soTimeout = dialTimeoutMs.toInt() // handshake must not hang
             val ack = initCommand(cmd)
 
@@ -102,7 +102,7 @@ class PtpIpClient(
             try {
                 evt.connect(InetSocketAddress(host, port), dialTimeoutMs.toInt())
                 tuneSocket(evt)
-                socketBinder?.invoke(evt)
+                runCatching { socketBinder?.invoke(evt) }
                 evt.soTimeout = dialTimeoutMs.toInt()
                 initEvent(evt, ack.first)
             } catch (e: Exception) {
