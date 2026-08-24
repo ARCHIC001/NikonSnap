@@ -104,7 +104,13 @@ class CameraSession(
                 serial = info.serialNumber,
                 battery = null,
             )
-            runCatching { refreshObjects() }
+            // Give the camera firmware a moment to settle before listing.
+            delay(1_500)
+            try {
+                refreshObjects()
+            } catch (e: Exception) {
+                Log.e(TAG, "initial refreshObjects failed", e)
+            }
             info
         }.onFailure { e ->
             Log.e(TAG, "connect failed", e)
@@ -129,6 +135,7 @@ class CameraSession(
     }
 
     private fun onLinkLost(cause: Throwable) {
+        Log.w(TAG, "link lost: ${cause.message}", cause)
         scope.launch {
             client = null
             _state.value = SessionState.Disconnected
@@ -209,7 +216,9 @@ class CameraSession(
         if (refreshing) return
         refreshing = true
         try {
+            Log.d(TAG, "refreshObjects: getting handles")
             val handles = c.getObjectHandles()
+            Log.d(TAG, "refreshObjects: got ${handles.size} handles")
             // resolve infos for all handles (camera-side cache is small)
             val existing = _objects.value.associateBy { it.handle }
             val infos = withContext(Dispatchers.IO) {
@@ -227,11 +236,15 @@ class CameraSession(
                     }
                 }
             }
+            Log.d(TAG, "refreshObjects: resolved ${infos.size} objects")
             _objects.value = infos.sortedByDescending { it.handle }
         } catch (e: PtpException) {
+            Log.w(TAG, "refreshObjects: ptp error ${e.responseCode} on op ${e.opCode}", e)
             if (e.responseCode == PtpRc.SESSION_NOT_OPEN) {
                 // client auto-recovers; next refresh will succeed
             }
+        } catch (e: Exception) {
+            Log.e(TAG, "refreshObjects failed", e)
         } finally {
             refreshing = false
         }

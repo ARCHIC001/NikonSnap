@@ -176,6 +176,8 @@ class MainViewModel(
                 _errorMessage.value = when (e) {
                     is PtpCameraBusyException ->
                         e.message ?: "相机正被其他应用占用（请退出 SnapBridge 等应用）"
+                    is java.net.ConnectException ->
+                        "相机未响应（15740 端口无服务）。请在相机上重新选择「建立 Wi-Fi 连接」，然后稍等片刻再试。"
                     is PtpTransportException ->
                         "无法连接相机：${e.message ?: "握手失败"}。\n可能原因：① 相机热点已自动关闭 → 请在相机上重新选择「建立 Wi-Fi 连接」；② 手机已自动切回其他 Wi-Fi → 请重新连接相机热点（提示无互联网时选择「保持连接」）。"
                     else -> "连接相机失败：${e.message ?: "未知错误"}"

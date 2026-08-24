@@ -50,7 +50,8 @@ class WifiConnector(context: Context) {
             }
 
             override fun onLost(network: Network) {
-                trySend(null)
+                // Re-snapshot: another WiFi (or none) may still be present.
+                trySend(currentWifiInfo())
             }
 
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
@@ -70,26 +71,35 @@ class WifiConnector(context: Context) {
         }
     }
 
-    /** Snapshot of the current Wi-Fi connection, or null when not on Wi-Fi. */
+    /**
+     * Snapshot of the current Wi-Fi connection, or null when not on Wi-Fi.
+     *
+     * NB: iterates ALL networks instead of [ConnectivityManager.activeNetwork]:
+     * the camera hotspot has no internet, so the system usually keeps cellular
+     * as the DEFAULT network while the hotspot is a secondary WiFi network —
+     * reading only the active network would miss it entirely.
+     */
     fun currentWifiInfo(): CameraWifiInfo? {
-        val active = connectivityManager.activeNetwork ?: return null
-        val caps = connectivityManager.getNetworkCapabilities(active) ?: return null
-        if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return null
-        val links = connectivityManager.getLinkProperties(active)
-        val gateway = links?.routes
-            ?.firstOrNull { it.hasGateway() }
-            ?.gateway
-            ?.hostAddress
-        val ssid = try {
-            // Some ROMs (MIUI) return the literal string "<unknown ssid>"
-            // instead of null when the SSID is not exposed to the app.
-            wifiManager.connectionInfo?.ssid
-                ?.removeSurrounding("\"")
-                ?.takeUnless { it.isBlank() || it == UNKNOWN_SSID }
-        } catch (_: Exception) {
-            null
+        for (network in connectivityManager.allNetworks) {
+            val caps = connectivityManager.getNetworkCapabilities(network) ?: continue
+            if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) continue
+            val links = connectivityManager.getLinkProperties(network)
+            val gateway = links?.routes
+                ?.firstOrNull { it.hasGateway() }
+                ?.gateway
+                ?.hostAddress
+            val ssid = try {
+                // Some ROMs (MIUI) return the literal string "<unknown ssid>"
+                // instead of null when the SSID is not exposed to the app.
+                wifiManager.connectionInfo?.ssid
+                    ?.removeSurrounding("\"")
+                    ?.takeUnless { it.isBlank() || it == UNKNOWN_SSID }
+            } catch (_: Exception) {
+                null
+            }
+            return CameraWifiInfo(ssid, gateway, network)
         }
-        return CameraWifiInfo(ssid, gateway, active)
+        return null
     }
 
     companion object {
