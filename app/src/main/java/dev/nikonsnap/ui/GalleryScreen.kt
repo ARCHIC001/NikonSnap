@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
@@ -69,8 +70,10 @@ private enum class MediaFilter(val label: String) {
     }
 }
 
-private enum class SortMode(val label: String) {
-    TIME("按时间"), NAME("按文件名");
+private enum class SortMode(val label: String, val grouped: Boolean) {
+    TIME_DESC("时间·新→旧", true),
+    TIME_ASC("时间·旧→新", true),
+    NAME("文件名", false);
 }
 
 /**
@@ -97,7 +100,7 @@ fun GalleryScreen(
     // Filter/sort state; reset when the folder changes.
     var mediaFilter by remember(folderPath) { mutableStateOf(MediaFilter.ALL) }
     var formatFilter by remember(folderPath, mediaFilter) { mutableStateOf<Int?>(null) }
-    var sortMode by remember(folderPath) { mutableStateOf(SortMode.TIME) }
+    var sortMode by remember(folderPath) { mutableStateOf(SortMode.TIME_DESC) }
 
     val availableFormats = remember(objects, mediaFilter) {
         objects.map { it.format }.distinct().filter { mediaFilter.matches(it) }.sorted()
@@ -107,10 +110,21 @@ fun GalleryScreen(
         val list = objects.filter { mediaFilter.matches(it.format) }
             .filter { formatFilter == null || it.format == formatFilter }
         when (sortMode) {
-            SortMode.TIME -> list.sortedByDescending { it.captureDate }
+            SortMode.TIME_DESC -> list.sortedByDescending { it.captureDate }
+            SortMode.TIME_ASC -> list.sortedBy { it.captureDate }
             SortMode.NAME -> list.sortedBy { it.filename }
         }
     }
+
+    // Date groups (only for time sort): "2026:08:01" → list of objects.
+    val dateGroups: List<Pair<String, List<CameraObject>>> =
+        remember(visibleObjects, sortMode) {
+            if (!sortMode.grouped) emptyList()
+            else visibleObjects.groupBy { it.captureDate.take(10) }
+                .toList()
+                .sortedBy { it.first }
+                .let { if (sortMode == SortMode.TIME_DESC) it.reversed() else it }
+        }
 
     Column(Modifier.fillMaxSize()) {
         // Breadcrumb bar: 根 / DCIM / 100Z8_01
@@ -264,17 +278,34 @@ fun GalleryScreen(
                 items(folders, key = { "f${it.handle}" }) { folder ->
                     FolderTile(folder = folder, onClick = { onEnterFolder(folder) })
                 }
-                items(visibleObjects, key = { "o${it.handle}" }) { obj ->
-                    GridItem(
-                        obj = obj,
-                        selected = obj.handle in selection,
-                        downloaded = obj.handle in downloadedHandles,
-                        onClick = {
-                            selection = if (obj.handle in selection) selection - obj.handle
-                            else selection + obj.handle
-                        },
-                    ) {
-                        CameraThumbnail(session, obj.handle, modifier = Modifier.fillMaxSize())
+                if (dateGroups.isEmpty()) {
+                    items(visibleObjects, key = { "o${it.handle}" }) { obj ->
+                        ObjectGridItem(
+                            session = session, obj = obj,
+                            selected = obj.handle in selection,
+                            downloaded = obj.handle in downloadedHandles,
+                            onToggle = {
+                                selection = if (obj.handle in selection) selection - obj.handle
+                                else selection + obj.handle
+                            },
+                        )
+                    }
+                } else {
+                    dateGroups.forEach { (date, groupItems) ->
+                        item(key = "d$date", span = { GridItemSpan(maxLineSpan) }) {
+                            DateHeader(date)
+                        }
+                        items(groupItems, key = { "o${it.handle}" }) { obj ->
+                            ObjectGridItem(
+                                session = session, obj = obj,
+                                selected = obj.handle in selection,
+                                downloaded = obj.handle in downloadedHandles,
+                                onToggle = {
+                                    selection = if (obj.handle in selection) selection - obj.handle
+                                    else selection + obj.handle
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -308,6 +339,36 @@ private fun FolderTile(folder: CameraFolder, onClick: () -> Unit) {
             overflow = TextOverflow.Ellipsis,
         )
     }
+}
+
+@Composable
+private fun ObjectGridItem(
+    session: CameraSession,
+    obj: CameraObject,
+    selected: Boolean,
+    downloaded: Boolean,
+    onToggle: () -> Unit,
+) {
+    GridItem(
+        obj = obj,
+        selected = selected,
+        downloaded = downloaded,
+        onClick = onToggle,
+    ) {
+        CameraThumbnail(session, obj.handle, modifier = Modifier.fillMaxSize())
+    }
+}
+
+/** Full-width date separator, e.g. "2026-08-01". */
+@Composable
+private fun DateHeader(date: String) {
+    Text(
+        text = date.replace(':', '-'),
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.primary,
+        fontWeight = FontWeight.Bold,
+        modifier = Modifier.padding(start = 4.dp, top = 8.dp, bottom = 2.dp),
+    )
 }
 
 @Composable
