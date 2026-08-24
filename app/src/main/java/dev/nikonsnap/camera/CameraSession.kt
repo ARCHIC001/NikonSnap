@@ -245,17 +245,29 @@ class CameraSession(
     private val _storages = MutableStateFlow<List<CameraStorage>>(emptyList())
     val storages: StateFlow<List<CameraStorage>> = _storages.asStateFlow()
 
+    /** Incremented on every navigation; in-flight loads check it before
+     *  writing results so a slow load can never paint the wrong folder. */
+    private var browseGeneration = 0L
+
+    private fun invalidateBrowse() {
+        browseGeneration++
+    }
+
     private val currentParent: Long
         get() = _folderPath.value.lastOrNull()?.handle ?: PtpSelect.ROOT_PARENT
 
     private val currentStorage: Long
         get() = _folderPath.value.lastOrNull()?.storageId ?: PtpSelect.ALL_STORAGES
 
-    /** Loads the current folder: sub-folders first, then its photos/videos. */
+    /** Loads the current folder: sub-folders first, then its photos/videos.
+     *  Waits for any in-flight load (which discards its result once the
+     *  browse position changed), then loads; results are written only if the
+     *  position is still the one we started loading for. */
     suspend fun refreshCurrentFolder(force: Boolean = false) {
         val c = client ?: return
-        if (refreshing) return
+        while (refreshing) delay(50)
         refreshing = true
+        val gen = browseGeneration
         _folderLoading.value = true
         try {
             val storage = currentStorage
@@ -284,6 +296,10 @@ class CameraSession(
             subFolders.sortBy { it.name }
             photos.sortByDescending { it.handle }
             Log.d(TAG, "list folder done: ${subFolders.size} folders, ${photos.size} objects")
+            if (gen != browseGeneration) {
+                Log.d(TAG, "browse position changed during load; discarding result")
+                return
+            }
             _folders.value = subFolders
             _objects.value = photos
         } catch (e: Exception) {
@@ -297,6 +313,7 @@ class CameraSession(
     /** Navigates into a folder. */
     fun enterFolder(folder: CameraFolder) {
         if (_folderPath.value.any { it.handle == folder.handle }) return
+        invalidateBrowse()
         _folderPath.value = _folderPath.value + folder
         _folders.value = emptyList()
         _objects.value = emptyList()
@@ -307,6 +324,7 @@ class CameraSession(
     fun goUp() {
         val path = _folderPath.value
         if (path.isEmpty()) return
+        invalidateBrowse()
         _folderPath.value = path.dropLast(1)
         _folders.value = emptyList()
         _objects.value = emptyList()
@@ -315,6 +333,7 @@ class CameraSession(
 
     fun goToRoot() {
         if (_folderPath.value.isEmpty()) return
+        invalidateBrowse()
         _folderPath.value = emptyList()
         _folders.value = emptyList()
         _objects.value = emptyList()
