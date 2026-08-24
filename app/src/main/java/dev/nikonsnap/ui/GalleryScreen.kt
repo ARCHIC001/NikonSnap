@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -47,6 +48,30 @@ import dev.nikonsnap.camera.CameraFolder
 import dev.nikonsnap.camera.CameraObject
 import dev.nikonsnap.camera.CameraSession
 import dev.nikonsnap.data.TransferJob
+import dev.nikonsnap.ptpip.PtpObjectFormat
+
+/** Photo formats (PTP codes) treated as still images. */
+private fun isPhotoFormat(f: Int): Boolean =
+    f == PtpObjectFormat.EXIF_JPEG || f == PtpObjectFormat.NEF ||
+        f == PtpObjectFormat.UNDEFINED || f == 0x380D || f == 0x380B
+
+/** Video formats (PTP codes) treated as movies. */
+private fun isVideoFormat(f: Int): Boolean =
+    f == PtpObjectFormat.MOV || f == 0xB982 // QuickTime, MP4
+
+private enum class MediaFilter(val label: String) {
+    ALL("全部"), PHOTO("照片"), VIDEO("视频");
+
+    fun matches(fmt: Int): Boolean = when (this) {
+        ALL -> true
+        PHOTO -> isPhotoFormat(fmt)
+        VIDEO -> isVideoFormat(fmt)
+    }
+}
+
+private enum class SortMode(val label: String) {
+    TIME("按时间"), NAME("按文件名");
+}
 
 /**
  * Hierarchical gallery: shows folders first; tapping a folder loads only
@@ -68,6 +93,24 @@ fun GalleryScreen(
     onGoRoot: () -> Unit,
 ) {
     var selection by remember { mutableStateOf<Set<Long>>(emptySet()) }
+
+    // Filter/sort state; reset when the folder changes.
+    var mediaFilter by remember(folderPath) { mutableStateOf(MediaFilter.ALL) }
+    var formatFilter by remember(folderPath, mediaFilter) { mutableStateOf<Int?>(null) }
+    var sortMode by remember(folderPath) { mutableStateOf(SortMode.TIME) }
+
+    val availableFormats = remember(objects, mediaFilter) {
+        objects.map { it.format }.distinct().filter { mediaFilter.matches(it) }.sorted()
+    }
+
+    val visibleObjects = remember(objects, mediaFilter, formatFilter, sortMode) {
+        val list = objects.filter { mediaFilter.matches(it.format) }
+            .filter { formatFilter == null || it.format == formatFilter }
+        when (sortMode) {
+            SortMode.TIME -> list.sortedByDescending { it.captureDate }
+            SortMode.NAME -> list.sortedBy { it.filename }
+        }
+    }
 
     Column(Modifier.fillMaxSize()) {
         // Breadcrumb bar: 根 / DCIM / 100Z8_01
@@ -112,6 +155,58 @@ fun GalleryScreen(
                 }
             }
 
+        // Filter row: media type (照片/视频) + sort mode
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            MediaFilter.entries.forEach { m ->
+                FilterChip(
+                    selected = mediaFilter == m,
+                    onClick = {
+                        mediaFilter = m
+                        formatFilter = null
+                    },
+                    label = { Text(m.label) },
+                )
+            }
+            Text(
+                "|", style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            SortMode.entries.forEach { s ->
+                FilterChip(
+                    selected = sortMode == s,
+                    onClick = { sortMode = s },
+                    label = { Text(s.label) },
+                )
+            }
+        }
+
+        // Format chips: only formats present in this folder are shown.
+        if (availableFormats.isNotEmpty() && mediaFilter != MediaFilter.ALL) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                availableFormats.forEach { fmt ->
+                    FilterChip(
+                        selected = formatFilter == fmt,
+                        onClick = { formatFilter = if (formatFilter == fmt) null else fmt },
+                        label = { Text(PtpObjectFormat.shortName(fmt)) },
+                    )
+                }
+            }
+        }
+
         // Action row
         Row(
             Modifier
@@ -122,14 +217,14 @@ fun GalleryScreen(
             Text(
                 text = buildString {
                     if (folders.isNotEmpty()) append("${folders.size} 个文件夹 · ")
-                    append("${objects.size} 个文件")
+                    append("${visibleObjects.size} 个文件")
                 },
                 style = MaterialTheme.typography.titleSmall,
                 modifier = Modifier.weight(1f),
             )
             if (selection.isNotEmpty()) {
                 Button(onClick = {
-                    val selected = objects.filter { it.handle in selection }
+                    val selected = visibleObjects.filter { it.handle in selection }
                     selection = emptySet()
                     onDownloadSelected(selected)
                 }) {
@@ -150,7 +245,7 @@ fun GalleryScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-        } else if (folders.isEmpty() && objects.isEmpty()) {
+        } else if (folders.isEmpty() && visibleObjects.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(
                     if (connected) "此文件夹为空"
@@ -169,7 +264,7 @@ fun GalleryScreen(
                 items(folders, key = { "f${it.handle}" }) { folder ->
                     FolderTile(folder = folder, onClick = { onEnterFolder(folder) })
                 }
-                items(objects, key = { "o${it.handle}" }) { obj ->
+                items(visibleObjects, key = { "o${it.handle}" }) { obj ->
                     GridItem(
                         obj = obj,
                         selected = obj.handle in selection,
