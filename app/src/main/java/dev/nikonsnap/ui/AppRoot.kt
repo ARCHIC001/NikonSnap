@@ -11,6 +11,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.activity.compose.BackHandler
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -82,7 +83,14 @@ fun AppRoot(viewModel: MainViewModel, onRequestPermissions: () -> Unit = {}) {
                         onReconnect = viewModel::reconnectCamera,
                         onOpenWifiSettings = viewModel::openWifiSettings,
                     )
-                    Tab.Gallery -> GalleryScreen(
+                    Tab.Gallery -> {
+                        // Swipe-back inside a folder navigates up one level;
+                        // only the gallery root (and other top-level tabs)
+                        // lets the system back gesture leave the app.
+                        BackHandler(enabled = uiState.folderPath.isNotEmpty()) {
+                            viewModel.goUp()
+                        }
+                        GalleryScreen(
                         session = viewModel.session,
                         objects = uiState.objects,
                         folders = uiState.folders,
@@ -102,7 +110,8 @@ fun AppRoot(viewModel: MainViewModel, onRequestPermissions: () -> Unit = {}) {
                         onEnterFolder = viewModel::enterFolder,
                         onGoUp = viewModel::goUp,
                         onGoRoot = viewModel::goToRoot,
-                    )
+                        )
+                    }
                     Tab.Transfers -> TransferScreen(
                         transfers = uiState.transfers,
                         onRetry = viewModel::retryTransfer,
