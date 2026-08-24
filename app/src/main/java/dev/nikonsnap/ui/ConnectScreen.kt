@@ -81,7 +81,7 @@ fun ConnectScreen(
                 Spacer(Modifier.height(8.dp))
                 StatusLine(
                     label = "相机",
-                    detail = sessionDetail(sessionState),
+                    detail = sessionDetail(sessionState, onCameraNetwork),
                     icon = { Icon(Icons.Default.CameraAlt, null, Modifier.size(20.dp)) },
                 )
                 if (battery != null) {
@@ -217,11 +217,13 @@ private fun wifiDetail(ssid: String?, onWifi: Boolean): String = when {
     else -> "未连接 Wi-Fi"
 }
 
-private fun sessionDetail(state: SessionState): String = when (state) {
-    SessionState.Disconnected -> "未连接"
+private fun sessionDetail(state: SessionState, onCameraNetwork: Boolean): String = when (state) {
+    SessionState.Disconnected -> if (onCameraNetwork) "等待手动连接" else "未连接"
     SessionState.Discovering -> "正在查找相机…"
     SessionState.Connecting -> "正在建立会话…"
     is SessionState.Connected -> "${state.model} ${state.serial.takeLast(4)}"
     is SessionState.Reconnecting -> "重连中（${state.attempt}）"
-    is SessionState.Error -> state.message
+    // On the camera hotspot but no session yet (e.g. a silent background
+    // attempt failed): wait for the user to tap. Elsewhere, show the error.
+    is SessionState.Error -> if (onCameraNetwork) "等待手动连接" else state.message
 }
