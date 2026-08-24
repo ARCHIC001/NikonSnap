@@ -44,8 +44,12 @@ class TransferEngine(
     private val _activeHandle = MutableStateFlow<Long?>(null)
     val activeHandle: StateFlow<Long?> = _activeHandle.asStateFlow()
 
-    private val workerJob: Job = scope.launch { workerLoop() }
     private val running = AtomicBoolean(true)
+
+    // NB: must be declared after every field workerLoop() touches — the scope
+    // may run on Dispatchers.Main.immediate and execute workerLoop() during
+    // construction, before later-declared fields are initialised.
+    private val workerJob: Job = scope.launch { workerLoop() }
 
     private val stageDir: File
         get() = File(
