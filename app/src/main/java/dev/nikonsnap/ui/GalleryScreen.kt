@@ -61,7 +61,7 @@ fun GalleryScreen(
     loading: Boolean,
     downloadedHandles: Set<Long>,
     connected: Boolean,
-    onDownload: (CameraObject) -> Unit,
+    onDownloadSelected: (List<CameraObject>) -> Unit,
     onRefresh: () -> Unit,
     onEnterFolder: (CameraFolder) -> Unit,
     onGoUp: () -> Unit,
@@ -129,8 +129,9 @@ fun GalleryScreen(
             )
             if (selection.isNotEmpty()) {
                 Button(onClick = {
-                    objects.filter { it.handle in selection }.forEach(onDownload)
+                    val selected = objects.filter { it.handle in selection }
                     selection = emptySet()
+                    onDownloadSelected(selected)
                 }) {
                     Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.size(6.dp))

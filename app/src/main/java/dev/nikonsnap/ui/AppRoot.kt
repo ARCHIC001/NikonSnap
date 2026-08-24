@@ -93,7 +93,10 @@ fun AppRoot(viewModel: MainViewModel, onRequestPermissions: () -> Unit = {}) {
                             .map { it.handle }
                             .toSet(),
                         connected = uiState.sessionState is SessionState.Connected,
-                        onDownload = viewModel::download,
+                        onDownloadSelected = { selected ->
+                            selected.forEach(viewModel::download)
+                            currentTab = Tab.Transfers
+                        },
                         onRefresh = viewModel::refreshObjects,
                         onEnterFolder = viewModel::enterFolder,
                         onGoUp = viewModel::goUp,

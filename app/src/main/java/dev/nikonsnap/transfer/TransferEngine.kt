@@ -131,8 +131,18 @@ class TransferEngine(
 
         try {
             withContext(Dispatchers.IO) {
-                val out: OutputStream = FileOutputStream(part, true)
+                // RandomAccessFile: seek to the resume offset and truncate any
+                // stray bytes so a re-run after an interrupted transfer writes
+                // at exactly the right position.
+                val raf = java.io.RandomAccessFile(part, "rw")
+                val out: OutputStream = object : OutputStream() {
+                    override fun write(b: Int) { raf.write(b) }
+                    override fun write(b: ByteArray, off: Int, len: Int) { raf.write(b, off, len) }
+                    override fun flush() { raf.fd.sync() }
+                }
                 try {
+                    raf.setLength(offset)
+                    raf.seek(offset)
                     while (offset < job.totalBytes) {
                         if (!session.isConnected) {
                             out.flush()
@@ -152,7 +162,7 @@ class TransferEngine(
                         }
                     }
                 } finally {
-                    out.close()
+                    raf.close()
                 }
             }
             if (offset < job.totalBytes) throw IOException("incomplete transfer")
@@ -228,6 +238,8 @@ class TransferEngine(
     class NotConnectedException : Exception("camera disconnected")
 
     companion object {
-        const val CHUNK_SIZE = 4L * 1024 * 1024
+        // 1 MiB chunks: smooth progress updates over Wi-Fi without adding
+        // meaningful round-trip overhead.
+        const val CHUNK_SIZE = 1L * 1024 * 1024
     }
 }
