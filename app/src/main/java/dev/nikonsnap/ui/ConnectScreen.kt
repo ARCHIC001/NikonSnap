@@ -58,7 +58,7 @@ fun ConnectScreen(
             modifier = Modifier.size(64.dp),
         )
         Spacer(Modifier.height(8.dp))
-        Text("Nikonsnap", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+        Text("NikonSnap", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
         Text(
             "尼康 Z 系列 Wi-Fi 图传",
             style = MaterialTheme.typography.bodyMedium,

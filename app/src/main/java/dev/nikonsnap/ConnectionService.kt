@@ -36,7 +36,7 @@ class ConnectionService : Service() {
         manager.createNotificationChannel(channel)
         return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
-            .setContentTitle("Nikonsnap")
+            .setContentTitle("NikonSnap")
             .setContentText("正在保持与相机的连接")
             .setOngoing(true)
             .setCategory(Notification.CATEGORY_SERVICE)
