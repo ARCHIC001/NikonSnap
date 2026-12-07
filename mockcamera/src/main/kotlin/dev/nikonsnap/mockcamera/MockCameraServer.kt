@@ -28,7 +28,20 @@ class MockCameraServer(
     val manufacturer: String = "NIKON CORPORATION",
     val serial: String = "8000123",
     var accessLocked: Boolean = false,
+    bindHost: String = "127.0.0.1",
+    listenPort: Int = 0,
+    populateDefaults: Boolean = true,
+    var hierarchicalMode: Boolean = false,
 ) {
+
+    /** A storage card slot on the mock camera. */
+    data class MockStorage(
+        val id: Long,
+        val description: String,
+        val volumeLabel: String,
+        val maxBytes: Long = 128L * 1024 * 1024 * 1024,
+        val freeBytes: Long = 64L * 1024 * 1024 * 1024,
+    )
 
     /** An object stored on the "memory card". */
     data class MockObject(
@@ -39,13 +52,18 @@ class MockCameraServer(
         val captureDate: String = "2026:08:01 10:00:00",
         val width: Long = 8256,
         val height: Long = 5504,
+        val storageId: Long = 0x00010001L,
+        val parentHandle: Long = 0xFFFFFFFFL,
+        val thumbData: ByteArray? = null,
+        val largeThumbData: ByteArray? = null,
     )
 
+    private val storages = CopyOnWriteArrayList<MockStorage>()
     private val objects = CopyOnWriteArrayList<MockObject>()
     private val transferList = CopyOnWriteArrayList<Long>()
     private val nextHandle = AtomicLong(1)
 
-    private val serverSocket = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+    private val serverSocket = ServerSocket(listenPort, 8, InetAddress.getByName(bindHost))
     private val running = AtomicBoolean(true)
 
     @Volatile
@@ -75,23 +93,76 @@ class MockCameraServer(
     val port: Int get() = serverSocket.localPort
 
     init {
-        addObject(PtpObjectFormatJpeg, "DSC_0001.JPG", ByteArray(256 * 1024) { (it % 251).toByte() })
-        addObject(PtpObjectFormatJpeg, "DSC_0002.JPG", ByteArray(512 * 1024) { (it % 249).toByte() })
-        addObject(PtpObjectFormatNef, "DSC_0003.NEF", ByteArray(3 * 1024 * 1024) { (it % 247).toByte() })
+        if (populateDefaults) {
+            storages.add(MockStorage(0x00010001L, "XD:  ", "NIKON Z 8"))
+            addObject(PtpObjectFormatJpeg, "DSC_0001.JPG", ByteArray(256 * 1024) { (it % 251).toByte() })
+            addObject(PtpObjectFormatJpeg, "DSC_0002.JPG", ByteArray(512 * 1024) { (it % 249).toByte() })
+            addObject(PtpObjectFormatNef, "DSC_0003.NEF", ByteArray(3 * 1024 * 1024) { (it % 247).toByte() })
+        }
+    }
+
+    fun addStorage(storage: MockStorage) {
+        storages.add(storage)
+    }
+
+    fun addFolder(storageId: Long, name: String, parentHandle: Long = 0xFFFFFFFFL): Long {
+        val handle = nextHandle.getAndIncrement()
+        objects.add(
+            MockObject(
+                handle = handle,
+                format = PtpObjectFormatAssociation,
+                filename = name,
+                data = ByteArray(0),
+                captureDate = "",
+                width = 0,
+                height = 0,
+                storageId = storageId,
+                parentHandle = parentHandle,
+            )
+        )
+        return handle
     }
 
     companion object {
+        const val PtpObjectFormatUndefined = 0x3000
         const val PtpObjectFormatJpeg = 0x3801
+        const val PtpObjectFormatHeif = 0x3812
         const val PtpObjectFormatNef = 0xB101
         const val PtpObjectFormatMov = 0x300D
+        const val PtpObjectFormatNraw = 0xB984
         const val PtpObjectFormatAssociation = 0x3001
         const val PtpEventObjectAdded = 0x4002
         const val PtpEventObjectRemoved = 0x4003
     }
 
-    fun addObject(format: Int, filename: String, data: ByteArray, captureDate: String = "2026:08:01 10:00:00"): Long {
+    fun addObject(
+        format: Int,
+        filename: String,
+        data: ByteArray,
+        captureDate: String = "2026:08:01 10:00:00",
+        width: Long = 8256,
+        height: Long = 5504,
+        storageId: Long = 0x00010001L,
+        parentHandle: Long = 0xFFFFFFFFL,
+        thumbData: ByteArray? = null,
+        largeThumbData: ByteArray? = null,
+    ): Long {
         val handle = nextHandle.getAndIncrement()
-        objects.add(MockObject(handle, format, filename, data, captureDate))
+        objects.add(
+            MockObject(
+                handle = handle,
+                format = format,
+                filename = filename,
+                data = data,
+                captureDate = captureDate,
+                width = width,
+                height = height,
+                storageId = storageId,
+                parentHandle = parentHandle,
+                thumbData = thumbData,
+                largeThumbData = largeThumbData,
+            )
+        )
         return handle
     }
 
@@ -199,6 +270,8 @@ class MockCameraServer(
 
     private fun serveSession(cmd: Socket, evt: Socket) {
         try {
+            cmd.soTimeout = 0
+            evt.soTimeout = 0
             synchronized(cmdLock) { evtSocket = evt }
             val evtOut = evt.getOutputStream()
             evtOut.write(PtpIpPacket.encode(PtpIpPacketType.INIT_EVENT_ACK, ByteArray(0)))
@@ -275,10 +348,36 @@ class MockCameraServer(
             PtpOp.OPEN_SESSION -> sendResponse(cmd, txn, PtpRc.OK, params.getOrElse(0) { 1L })
             PtpOp.CLOSE_SESSION -> sendResponse(cmd, txn, PtpRc.OK)
             PtpOp.GET_DEVICE_INFO -> sendData(cmd, txn, deviceInfoPayload())
-            PtpOp.GET_STORAGE_IDS -> sendData(cmd, txn, LeWriter().apply { u32(1); u32(0x00010001) }.toByteArray())
-            PtpOp.GET_STORAGE_INFO -> sendData(cmd, txn, storageInfoPayload())
+            PtpOp.GET_STORAGE_IDS -> {
+                val list = storages.ifEmpty { listOf(MockStorage(0x00010001L, "XD:  ", "NIKON Z 8")) }
+                val payload = LeWriter().apply {
+                    u32(list.size.toLong())
+                    for (s in list) u32(s.id)
+                }.toByteArray()
+                sendData(cmd, txn, payload)
+            }
+            PtpOp.GET_STORAGE_INFO -> {
+                val sid = params.getOrElse(0) { 0x00010001L }
+                val storage = storages.find { it.id == sid } ?: MockStorage(sid, "XD:  ", "NIKON Z 8")
+                sendData(cmd, txn, storageInfoPayload(storage))
+            }
             PtpOp.GET_OBJECT_HANDLES -> {
-                val handles = objects.map { it.handle }.toLongArray()
+                val storageFilter = params.getOrElse(0) { 0xFFFFFFFFL }
+                val formatFilter = params.getOrElse(1) { 0L }
+                val parentFilter = params.getOrElse(2) { 0xFFFFFFFFL }
+                val handles = objects
+                    .filter { obj ->
+                        if (!hierarchicalMode) {
+                            true
+                        } else {
+                            val storageOk = storageFilter == 0xFFFFFFFFL || obj.storageId == storageFilter
+                            val formatOk = formatFilter == 0L || obj.format.toLong() == formatFilter
+                            val parentOk = obj.parentHandle == parentFilter
+                            storageOk && formatOk && parentOk
+                        }
+                    }
+                    .map { it.handle }
+                    .toLongArray()
                 val payload = LeWriter().apply {
                     u32(handles.size.toLong())
                     for (h in handles) u32(h)
@@ -297,20 +396,21 @@ class MockCameraServer(
                 val obj = objectByHandle(handle)
                 if (obj == null) { sendResponse(cmd, txn, PtpRc.INVALID_OBJECT_HANDLE); return }
                 if (accessLocked) { sendResponse(cmd, txn, PtpRc.ACCESS_DENIED); return }
-                sendData(cmd, txn, ByteArray(8 * 1024) { (it % 200).toByte() })
+                sendData(cmd, txn, obj.thumbData ?: ByteArray(8 * 1024) { (it % 200).toByte() })
             }
             PtpOp.NIKON_GET_LARGE_THUMB -> {
                 val handle = params.getOrElse(0) { -1L }
-                if (objectByHandle(handle) == null) { sendResponse(cmd, txn, PtpRc.INVALID_OBJECT_HANDLE); return }
+                val obj = objectByHandle(handle)
+                if (obj == null) { sendResponse(cmd, txn, PtpRc.INVALID_OBJECT_HANDLE); return }
                 if (accessLocked) { sendResponse(cmd, txn, PtpRc.ACCESS_DENIED); return }
-                sendData(cmd, txn, ByteArray(64 * 1024) { (it % 201).toByte() })
+                sendData(cmd, txn, obj.largeThumbData ?: ByteArray(64 * 1024) { (it % 201).toByte() })
             }
             PtpOp.GET_OBJECT -> {
                 val handle = params.getOrElse(0) { -1L }
                 val obj = objectByHandle(handle)
                 if (obj == null) { sendResponse(cmd, txn, PtpRc.INVALID_OBJECT_HANDLE); return }
                 if (accessLocked) { sendResponse(cmd, txn, PtpRc.ACCESS_DENIED); return }
-                sendData(cmd, txn, obj.data)
+                sendData(cmd, txn, obj.data, throttle = true)
             }
             PtpOp.GET_PARTIAL_OBJECT -> {
                 val handle = params.getOrElse(0) { -1L }
@@ -320,9 +420,9 @@ class MockCameraServer(
                 if (obj == null) { sendResponse(cmd, txn, PtpRc.INVALID_OBJECT_HANDLE); return }
                 if (accessLocked) { sendResponse(cmd, txn, PtpRc.ACCESS_DENIED); return }
                 val end = minOf(offset + maxBytes, obj.data.size.toLong())
-                if (offset >= end) { sendData(cmd, txn, ByteArray(0)); return }
+                if (offset >= end) { sendData(cmd, txn, ByteArray(0), throttle = true); return }
                 val chunk = obj.data.copyOfRange(offset.toInt(), end.toInt())
-                sendData(cmd, txn, chunk)
+                sendData(cmd, txn, chunk, throttle = true)
             }
             PtpOp.GET_DEVICE_PROP_VALUE -> {
                 // BatteryLevel 0x5001 → 78%
@@ -357,14 +457,14 @@ class MockCameraServer(
         }
     }
 
-    private fun sendData(cmd: Socket, txn: Long, data: ByteArray) {
+    private fun sendData(cmd: Socket, txn: Long, data: ByteArray, throttle: Boolean = false) {
         synchronized(cmd) {
             val out = cmd.getOutputStream()
             val start = LeWriter().apply { u32(txn); u64(data.size.toLong()) }.toByteArray()
             out.write(PtpIpPacket.encode(PtpIpPacketType.START_DATA, start))
             var off = 0
             while (off < data.size) {
-                if (chunkDelayMs > 0) { try { Thread.sleep(chunkDelayMs) } catch (_: Exception) {} }
+                if (throttle && chunkDelayMs > 0) { try { Thread.sleep(chunkDelayMs) } catch (_: Exception) {} }
                 val len = minOf(chunkSize, data.size - off)
                 val isLast = off + len >= data.size
                 val chunk = LeWriter().apply { u32(txn); bytes(data.copyOfRange(off, off + len)) }.toByteArray()
@@ -404,30 +504,30 @@ class MockCameraServer(
         ptpString(serial)
     }.toByteArray()
 
-    private fun storageInfoPayload(): ByteArray = LeWriter().apply {
+    private fun storageInfoPayload(storage: MockStorage): ByteArray = LeWriter().apply {
         u16(3) // fixed ROM
         u16(2) // generic hierarchical
         u16(0) // read-write
-        u64(128L * 1024 * 1024 * 1024)
-        u64(64L * 1024 * 1024 * 1024)
+        u64(storage.maxBytes)
+        u64(storage.freeBytes)
         u32(9999)
-        ptpString("XD:  ")
-        ptpString("NIKON Z 8")
+        ptpString(storage.description)
+        ptpString(storage.volumeLabel)
     }.toByteArray()
 
     private fun objectInfoPayload(obj: MockObject): ByteArray = LeWriter().apply {
-        u32(0x00010001) // storage id
+        u32(obj.storageId)
         u16(obj.format)
         u16(0) // protection
         u32(obj.data.size.toLong())
         u16(0x3801) // thumb format
-        u32(8 * 1024) // thumb size
+        u32((obj.thumbData?.size ?: (8 * 1024)).toLong())
         u32(160)
         u32(120)
         u32(obj.width)
         u32(obj.height)
         u32(24)
-        u32(0xFFFFFFFFL) // parent
+        u32(obj.parentHandle)
         u16(0)
         u32(0)
         u32(0)

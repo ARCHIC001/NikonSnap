@@ -105,20 +105,28 @@ object PtpObjectFormat {
     const val EXIF_JPEG = 0x3801
     const val TIFF_EP = 0x3802
     const val TIFF = 0x380D
+    const val HEIF = 0x3812 // Nikon 10-bit HLG HDR HEIF (.HIF)
     const val MOV = 0x300D
-    const val NEF = 0xB101 // Nikon raw
+    const val MP4 = 0xB982
+    const val NRAW = 0xB984 // Nikon N-RAW video (.NEV, also reported as 0x3000)
+    const val RED_RAW = 0xB985 // RED RAW / REDCODE RAW video (.R3D, Nikon ZR)
+    const val NEF = 0xB101 // Nikon raw still
 
     /** Human readable short name used for UI badges. */
     fun shortName(format: Int): String = when (format) {
         ASSOCIATION -> "DIR"
         UNDEFINED, NEF -> "NEF"
         EXIF_JPEG -> "JPG"
+        HEIF -> "HIF"
         MOV -> "MOV"
+        MP4 -> "MP4"
+        NRAW -> "N-RAW"
+        RED_RAW -> "R3D"
         else -> "0x%04X".format(format)
     }
 
     fun isImage(format: Int): Boolean =
-        format == EXIF_JPEG || format == NEF || format == UNDEFINED
+        format == EXIF_JPEG || format == HEIF || format == NEF || format == UNDEFINED
 }
 
 object PtpDeviceProp {

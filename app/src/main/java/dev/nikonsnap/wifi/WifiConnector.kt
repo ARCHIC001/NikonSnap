@@ -6,17 +6,16 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.wifi.WifiManager
-import android.util.Log
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import java.net.Inet4Address
 
 /** The Wi-Fi network the phone is currently on (or null when not on Wi-Fi). */
 data class CameraWifiInfo(
     val ssid: String?,
     val gateway: String?,
+    val localIpv4: String? = null,
     val network: Network?,
 )
 
@@ -88,8 +87,13 @@ class WifiConnector(context: Context) {
             if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) continue
             val links = connectivityManager.getLinkProperties(network)
             val gateway = links?.routes
-                ?.firstOrNull { it.hasGateway() }
-                ?.gateway
+                ?.mapNotNull { r -> if (r.hasGateway()) r.gateway as? Inet4Address else null }
+                ?.firstOrNull()
+                ?.hostAddress
+                ?: links?.routes?.firstOrNull { it.hasGateway() }?.gateway?.hostAddress
+            val localIpv4 = links?.linkAddresses
+                ?.mapNotNull { it.address as? Inet4Address }
+                ?.firstOrNull { !it.isLoopbackAddress }
                 ?.hostAddress
             val ssid = try {
                 // Some ROMs (MIUI) return the literal string "<unknown ssid>"
@@ -100,7 +104,7 @@ class WifiConnector(context: Context) {
             } catch (_: Exception) {
                 null
             }
-            return CameraWifiInfo(ssid, gateway, network)
+            return CameraWifiInfo(ssid, gateway, localIpv4, network)
         }
         return null
     }

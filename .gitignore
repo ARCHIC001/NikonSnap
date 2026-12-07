@@ -21,6 +21,7 @@ captures/
 .kotlin/
 
 # Local
+.reasonix/
 docs/research/libgphoto2/
 docs/research/aero-*/
 docs/research/*.html

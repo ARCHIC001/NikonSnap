@@ -180,10 +180,39 @@ class PtpIpClientIntegrationTest {
         client.connect("127.0.0.1", server.port)
         val handles = client.getObjectHandles()
         server.markForTransfer(handles[1])
+        client.setTransferListLock(true)
         val list = client.getTransferList()
+        client.setTransferListLock(false)
         assertArrayEquals(longArrayOf(handles[1]), list)
         server.unmarkForTransfer(handles[1])
         assertTrue(client.getTransferList().isEmpty())
+    }
+
+    @Test
+    fun `large thumb operation not supported throws ptp exception`() = runBlocking {
+        client.connect("127.0.0.1", server.port)
+        val handles = client.getObjectHandles()
+        server.failOpOnceWith = PtpOp.NIKON_GET_LARGE_THUMB to PtpRc.OPERATION_NOT_SUPPORTED
+        val e = try {
+            client.getLargeThumb(handles[0])
+            null
+        } catch (ex: PtpException) {
+            ex
+        }
+        assertNotNull(e)
+        assertEquals(PtpRc.OPERATION_NOT_SUPPORTED, e!!.responseCode)
+        // Standard thumb still works right after
+        assertEquals(8 * 1024, client.getThumb(handles[0]).size)
+    }
+
+    @Test
+    fun `keep-alive interval can be updated live`() = runBlocking {
+        client.connect("127.0.0.1", server.port)
+        client.updateKeepAliveInterval(100)
+        kotlinx.coroutines.delay(250)
+        assertTrue(client.isConnected)
+        client.updateKeepAliveInterval(0)
+        assertTrue(client.isConnected)
     }
 
     @Test

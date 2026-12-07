@@ -4,18 +4,21 @@ import android.content.Context
 import android.net.Network
 import android.util.Log
 import dev.nikonsnap.ptpip.DeviceInfo
+import dev.nikonsnap.ptpip.ObjectInfo
+import dev.nikonsnap.ptpip.ObjectInfoParser
+import dev.nikonsnap.ptpip.PTPIP_PORT
 import dev.nikonsnap.ptpip.PtpCameraBusyException
 import dev.nikonsnap.ptpip.PtpEvent
 import dev.nikonsnap.ptpip.PtpEventCode
 import dev.nikonsnap.ptpip.PtpException
 import dev.nikonsnap.ptpip.PtpIpClient
+import dev.nikonsnap.ptpip.PtpOp
 import dev.nikonsnap.ptpip.PtpRc
 import dev.nikonsnap.ptpip.PtpSelect
 import dev.nikonsnap.ptpip.PtpTransportException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,13 +27,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 
 /**
  * Owns the PTP/IP session with the camera: connect → handshake → object
  * listing → event-driven refresh, plus automatic reconnection with
- * exponential backoff and thumbnail caching.
+ * exponential backoff, thumbnail caching, and Nikon 0x9408 transfer list.
  */
 class CameraSession(
     private val appContext: Context,
@@ -45,6 +49,21 @@ class CameraSession(
     private val _battery = MutableStateFlow<Int?>(null)
     val battery: StateFlow<Int?> = _battery.asStateFlow()
 
+    private val _capabilities = MutableStateFlow(CameraCapabilities())
+    val capabilities: StateFlow<CameraCapabilities> = _capabilities.asStateFlow()
+
+    private val _accessDeniedHint = MutableStateFlow(false)
+    val accessDeniedHint: StateFlow<Boolean> = _accessDeniedHint.asStateFlow()
+
+    private val _transferQueueObjects = MutableStateFlow<List<CameraObject>>(emptyList())
+    val transferQueueObjects: StateFlow<List<CameraObject>> = _transferQueueObjects.asStateFlow()
+
+    private val _transferQueueLoading = MutableStateFlow(false)
+    val transferQueueLoading: StateFlow<Boolean> = _transferQueueLoading.asStateFlow()
+
+    private val _transferQueueError = MutableStateFlow<String?>(null)
+    val transferQueueError: StateFlow<String?> = _transferQueueError.asStateFlow()
+
     @Volatile
     var client: PtpIpClient? = null
         private set
@@ -53,17 +72,32 @@ class CameraSession(
     private var lastIp: String? = null
 
     @Volatile
+    private var lastPort: Int = PTPIP_PORT
+
+    @Volatile
     private var network: Network? = null
 
     @Volatile
     private var model: String? = null
 
+    @Volatile
+    private var serial: String = ""
+
+    @Volatile
+    private var autoReconnect = true
+
+    @Volatile
+    private var keepAliveMs: Long = 20_000L
+
     private var reconnectJob: Job? = null
     private var batteryJob: Job? = null
+    private var closeJob: Job? = null
     private var refreshing = false
 
-    private val thumbMemoryCache = object : LinkedHashMap<Long, ByteArray>(64, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, ByteArray>?): Boolean =
+    private data class ThumbKey(val handle: Long, val large: Boolean)
+
+    private val thumbMemoryCache = object : LinkedHashMap<ThumbKey, ByteArray>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<ThumbKey, ByteArray>?): Boolean =
             size > 256
     }
 
@@ -72,50 +106,45 @@ class CameraSession(
     val cachedThumbCacheDir: File
         get() = File(appContext.cacheDir, "thumbs").apply { mkdirs() }
 
-    /** Attempts to connect to [ip] (e.g. from discovery) and lists objects. */
-    suspend fun connect(ip: String, network: Network? = null): Result<DeviceInfo> {
+    fun markDiscovering() {
+        if (!isConnected) {
+            _state.value = SessionState.Discovering
+        }
+    }
+
+    fun setError(message: String, retryable: Boolean = true) {
+        _state.value = SessionState.Error(message, retryable)
+    }
+
+    fun setAutoReconnect(value: Boolean) {
+        autoReconnect = value
+    }
+
+    fun setKeepAliveMs(value: Long) {
+        keepAliveMs = value
+        client?.updateKeepAliveInterval(value)
+    }
+
+    /** Attempts to connect to [ip]:[port] and lists objects. */
+    suspend fun connect(
+        ip: String,
+        network: Network? = null,
+        port: Int = PTPIP_PORT,
+    ): Result<DeviceInfo> {
         reconnectJob?.cancel()
         lastIp = ip
+        lastPort = port
         this.network = network
         _state.value = SessionState.Connecting
-        Log.d(TAG, "connect: ip=$ip network=$network")
+        Log.d(TAG, "connect: ip=$ip port=$port network=$network")
         return runCatching {
-            val c = PtpIpClient(friendlyName = "NikonSnap")
-            c.dialTimeoutMs = 10_000 // match Nikon WMU; cameras answer slowly after waking the radio
-            c.keepAliveIntervalMs = 20_000
-            c.onDisconnected = { cause -> onLinkLost(cause) }
-            c.onEvent = { ev -> onCameraEvent(ev) }
-            if (network != null) {
-                // ensure the client's sockets bind to the camera network; a
-                // failed bind is non-fatal (the client recreates the socket)
-                c.socketBinder = { socket ->
-                    try {
-                        network.bindSocket(socket)
-                        true
-                    } catch (e: Exception) {
-                        Log.w(TAG, "bindSocket failed: ${e.message}")
-                        false
-                    }
-                }
-            }
-            c.connect(ip)
+            val c = createConfiguredClient(network)
+            c.connect(ip, port)
             Log.d(TAG, "ptpip handshake ok, connectionName=${c.connectionName}")
             client = c
             val info = c.getDeviceInfo()
             Log.d(TAG, "device info: model=${info.model} serial=${info.serialNumber}")
-            model = info.model
-            // NB: battery polling DISABLED — GetDevicePropValue(0x5001) makes
-            // the Z8 drop the connection (TCP RST). Re-enable once a safe
-            // property query is confirmed for the Z8.
-            // startBatteryPolling(c)
-            _state.value = SessionState.Connected(
-                model = info.model,
-                serial = info.serialNumber,
-                battery = null,
-            )
-            // Object listing runs in the background: connecting must never
-            // block on the (slow) enumeration — the UI shows "已连接" and the
-            // gallery fills in progressively.
+            applyConnectedInfo(info)
             scope.launch {
                 try {
                     loadStorages()
@@ -137,14 +166,24 @@ class CameraSession(
         }
     }
 
-    private fun startBatteryPolling(c: PtpIpClient) {
-        batteryJob?.cancel()
-        batteryJob = scope.launch {
-            while (c.isConnected) {
-                _battery.value = c.getBatteryLevel()
-                delay(60_000)
+    private fun createConfiguredClient(network: Network?): PtpIpClient {
+        val c = PtpIpClient(friendlyName = "NikonSnap")
+        c.dialTimeoutMs = 10_000 // match Nikon WMU; cameras answer slowly after waking the radio
+        c.keepAliveIntervalMs = keepAliveMs
+        c.onDisconnected = { cause -> onLinkLost(cause) }
+        c.onEvent = { ev -> onCameraEvent(ev) }
+        if (network != null) {
+            c.socketBinder = { socket ->
+                try {
+                    network.bindSocket(socket)
+                    true
+                } catch (e: Exception) {
+                    Log.w(TAG, "bindSocket failed: ${e.message}")
+                    false
+                }
             }
         }
+        return c
     }
 
     private fun onLinkLost(cause: Throwable) {
@@ -158,64 +197,60 @@ class CameraSession(
         }
     }
 
-    @Volatile
-    private var autoReconnect = true
-
-    fun setAutoReconnect(value: Boolean) {
-        autoReconnect = value
+    private fun applyConnectedInfo(info: DeviceInfo) {
+        model = info.model
+        serial = info.serialNumber
+        val caps = CameraCapabilities(
+            supportsLargeThumb = info.supports(PtpOp.NIKON_GET_LARGE_THUMB),
+            supportsTransferList = info.supports(PtpOp.NIKON_GET_TRANSFER_LIST),
+            supportsTransferListLock = info.supports(PtpOp.NIKON_SET_TRANSFER_LIST_LOCK),
+            supportsPartialObject = info.supports(PtpOp.GET_PARTIAL_OBJECT),
+        )
+        _capabilities.value = caps
+        // NB: battery polling DISABLED — GetDevicePropValue(0x5001) makes
+        // the Z8 drop the connection (TCP RST).
+        _state.value = SessionState.Connected(
+            model = info.model,
+            serial = info.serialNumber,
+            battery = null,
+            capabilities = caps,
+        )
     }
 
     private fun startReconnectLoop() {
+        val backoffs = longArrayOf(1_000L, 2_000L, 4_000L, 8_000L, 15_000L)
         reconnectJob?.cancel()
         reconnectJob = scope.launch {
-            var attempt = 1
-            while (isActive && lastIp != null) {
+            for ((index, delayMs) in backoffs.withIndex()) {
+                val attempt = index + 1
                 _state.value = SessionState.Reconnecting(attempt, model)
-                val backoff = minOf(1_000L shl (attempt - 1), 30_000L)
-                delay(backoff)
+                delay(delayMs)
                 val ip = lastIp ?: return@launch
-                val result = connectInternal(ip)
-                if (result) {
-                    _state.value = SessionState.Connected(
-                        model = model ?: "相机",
-                        serial = "",
-                        battery = null,
-                    )
+                if (connectInternal(ip, lastPort)) {
+                    val activeClient = client ?: continue
+                    runCatching {
+                        applyConnectedInfo(activeClient.getDeviceInfo())
+                    }.onFailure {
+                        _state.value = SessionState.Connected(
+                            model = model ?: "相机",
+                            serial = serial,
+                            battery = null,
+                            capabilities = _capabilities.value,
+                        )
+                    }
+                    runCatching { loadStorages() }
                     refreshCurrentFolder()
                     return@launch
                 }
-                attempt++
-                if (attempt > 3) {
-                    // The hotspot is probably gone (camera closed Wi-Fi or the
-                    // phone fell back to another network). Stop hammering it;
-                    // the user must re-establish the connection.
-                    Log.w(TAG, "auto-reconnect gave up after $attempt attempts")
-                    _state.value = SessionState.Disconnected
-                    return@launch
-                }
             }
+            Log.w(TAG, "auto-reconnect gave up after ${backoffs.size} attempts")
+            _state.value = SessionState.Disconnected
         }
     }
 
-    private suspend fun connectInternal(ip: String): Boolean = runCatching {
-        val c = PtpIpClient(friendlyName = "NikonSnap")
-        c.dialTimeoutMs = 10_000
-        c.keepAliveIntervalMs = 20_000
-        c.onDisconnected = { cause -> onLinkLost(cause) }
-        c.onEvent = { ev -> onCameraEvent(ev) }
-        val net = network
-        if (net != null) {
-            c.socketBinder = { socket ->
-                try {
-                    net.bindSocket(socket)
-                    true
-                } catch (e: Exception) {
-                    Log.w(TAG, "bindSocket failed: ${e.message}")
-                    false
-                }
-            }
-        }
-        c.connect(ip)
+    private suspend fun connectInternal(ip: String, port: Int): Boolean = runCatching {
+        val c = createConfiguredClient(network)
+        c.connect(ip, port)
         client = c
         true
     }.getOrDefault(false)
@@ -232,7 +267,6 @@ class CameraSession(
     // Hierarchical browsing: folders first, photos loaded on demand.
     // ------------------------------------------------------------------
 
-    /** Current folder breadcrumb; empty = camera root. */
     private val _folderPath = MutableStateFlow<List<CameraFolder>>(emptyList())
     val folderPath: StateFlow<List<CameraFolder>> = _folderPath.asStateFlow()
 
@@ -245,8 +279,6 @@ class CameraSession(
     private val _storages = MutableStateFlow<List<CameraStorage>>(emptyList())
     val storages: StateFlow<List<CameraStorage>> = _storages.asStateFlow()
 
-    /** Incremented on every navigation; in-flight loads check it before
-     *  writing results so a slow load can never paint the wrong folder. */
     private var browseGeneration = 0L
 
     private fun invalidateBrowse() {
@@ -259,17 +291,13 @@ class CameraSession(
     private val currentStorage: Long
         get() = _folderPath.value.lastOrNull()?.storageId ?: PtpSelect.ALL_STORAGES
 
-    /** Loads the current folder in BATCHES: the first batch (folders + first
-     *  photos) appears quickly, later batches fill in progressively. Each
-     *  batch boundary checks whether the user navigated away; if so the load
-     *  stops immediately and lets the new folder's load take over — so going
-     *  back during a slow load never blocks on the old folder finishing. */
     suspend fun refreshCurrentFolder(force: Boolean = false) {
         val c = client ?: return
-        while (refreshing) delay(50) // yield to the in-flight load's current batch
+        while (refreshing) delay(50)
         refreshing = true
         val gen = browseGeneration
         _folderLoading.value = true
+        _accessDeniedHint.value = false
         try {
             val storage = currentStorage
             val parent = currentParent
@@ -279,6 +307,7 @@ class CameraSession(
 
             val subFolders = mutableListOf<CameraFolder>()
             val photos = mutableListOf<CameraObject>()
+            var deniedCount = 0
             var index = 0
             while (index < handles.size) {
                 if (gen != browseGeneration) {
@@ -288,7 +317,7 @@ class CameraSession(
                 val end = minOf(index + BATCH_SIZE, handles.size)
                 for (i in index until end) {
                     try {
-                        val info = objectInfo(c, handles[i]) ?: continue
+                        val info = objectInfo(c, handles[i])
                         if (info.isAssociation) {
                             subFolders.add(CameraFolder(handles[i], info.storageId, info.filename, parent))
                         } else {
@@ -296,16 +325,19 @@ class CameraSession(
                         }
                     } catch (e: PtpException) {
                         if (e.responseCode == PtpRc.ACCESS_DENIED) {
+                            deniedCount++
                             Log.w(TAG, "getObjectInfo(handle=${handles[i]}) -> AccessDenied")
                         } else throw e
                     }
                 }
                 index = end
-                // Publish incrementally so the grid fills up as it loads.
                 _folders.value = subFolders.sortedBy { it.name }
                 _objects.value = photos.sortedByDescending { it.handle }
             }
-            Log.d(TAG, "list folder done: ${subFolders.size} folders, ${photos.size} objects")
+            if (deniedCount > 0 && photos.isEmpty() && subFolders.isEmpty()) {
+                _accessDeniedHint.value = true
+            }
+            Log.d(TAG, "list folder done: ${subFolders.size} folders, ${photos.size} objects, denied=$deniedCount")
         } catch (e: Exception) {
             Log.e(TAG, "refreshCurrentFolder failed", e)
         } finally {
@@ -316,7 +348,48 @@ class CameraSession(
         }
     }
 
-    /** Navigates into a folder. */
+    /** Loads the Nikon "Send to smart device" transfer queue (0x9408). */
+    suspend fun loadTransferList() {
+        val c = client ?: return
+        _transferQueueLoading.value = true
+        _transferQueueError.value = null
+        try {
+            if (_capabilities.value.supportsTransferListLock) {
+                runCatching { c.setTransferListLock(true) }
+            }
+            val handles = try {
+                c.getTransferList()
+            } finally {
+                if (_capabilities.value.supportsTransferListLock) {
+                    runCatching { c.setTransferListLock(false) }
+                }
+            }
+            val list = mutableListOf<CameraObject>()
+            for (handle in handles) {
+                try {
+                    val info = objectInfo(c, handle)
+                    if (!info.isAssociation) {
+                        list.add(CameraObject.fromObjectInfo(handle, info))
+                    }
+                } catch (e: PtpException) {
+                    Log.w(TAG, "transferList objectInfo($handle) failed: ${e.message}")
+                }
+            }
+            _transferQueueObjects.value = list
+        } catch (e: PtpException) {
+            _transferQueueError.value = if (e.responseCode == PtpRc.OPERATION_NOT_SUPPORTED) {
+                "当前机身不支持读取机内传图标记"
+            } else {
+                "读取相机标记队列失败：${PtpRc.name(e.responseCode)}"
+            }
+            _transferQueueObjects.value = emptyList()
+        } catch (e: Exception) {
+            _transferQueueError.value = "读取相机标记队列失败：${e.message ?: "未知错误"}"
+        } finally {
+            _transferQueueLoading.value = false
+        }
+    }
+
     fun enterFolder(folder: CameraFolder) {
         if (_folderPath.value.any { it.handle == folder.handle }) return
         invalidateBrowse()
@@ -326,7 +399,6 @@ class CameraSession(
         scope.launch { refreshCurrentFolder() }
     }
 
-    /** Navigates up one level (or to the camera root). */
     fun goUp() {
         val path = _folderPath.value
         if (path.isEmpty()) return
@@ -346,7 +418,6 @@ class CameraSession(
         scope.launch { refreshCurrentFolder() }
     }
 
-    /** Reads the card slots: storage IDs + per-card info (description, volume label, capacity). */
     suspend fun loadStorages() {
         val c = client ?: return
         try {
@@ -375,56 +446,96 @@ class CameraSession(
     }
 
     private suspend fun objectInfo(
-        c: dev.nikonsnap.ptpip.PtpIpClient,
+        c: PtpIpClient,
         handle: Long,
-    ): dev.nikonsnap.ptpip.ObjectInfo? {
-        val buf = java.io.ByteArrayOutputStream()
-        c.transact(dev.nikonsnap.ptpip.PtpOp.GET_OBJECT_INFO, longArrayOf(handle), dataIn = buf)
-        return dev.nikonsnap.ptpip.ObjectInfoParser.parse(buf.toByteArray())
+    ): ObjectInfo {
+        val buf = ByteArrayOutputStream()
+        c.transact(PtpOp.GET_OBJECT_INFO, longArrayOf(handle), dataIn = buf)
+        return ObjectInfoParser.parse(buf.toByteArray())
     }
 
-    /** Thumbnail with memory + disk cache; falls back gracefully. */
+    /**
+     * Thumbnail with memory + disk cache keyed by `(handle, large)`.
+     * When [large] is true and `GetLargeThumb(0x90C4)` is unsupported or fails,
+     * transparently falls back to the standard `GetThumb(0x100A)`.
+     */
     suspend fun thumbnail(handle: Long, large: Boolean = false): ByteArray? {
-        val c = client ?: return null
+        val key = ThumbKey(handle, large)
         synchronized(thumbMemoryCache) {
-            thumbMemoryCache[handle]?.let { return it }
+            thumbMemoryCache[key]?.let { return it }
         }
         val cacheFile = File(cachedThumbCacheDir, "$handle.${if (large) "l" else "t"}.jpg")
         if (cacheFile.exists() && cacheFile.length() > 0) {
             val bytes = cacheFile.readBytes()
-            synchronized(thumbMemoryCache) { thumbMemoryCache[handle] = bytes }
+            synchronized(thumbMemoryCache) { thumbMemoryCache[key] = bytes }
             return bytes
         }
+
+        val c = client ?: return if (large) thumbnail(handle, large = false) else null
+
+        if (large) {
+            val largeBytes = try {
+                c.getLargeThumb(handle)
+            } catch (e: PtpException) {
+                if (e.responseCode == PtpRc.OPERATION_NOT_SUPPORTED) {
+                    _capabilities.value = _capabilities.value.copy(supportsLargeThumb = false)
+                }
+                null
+            } catch (_: Exception) {
+                null
+            }
+            if (largeBytes != null && largeBytes.isNotEmpty()) {
+                runCatching { FileOutputStream(cacheFile).use { it.write(largeBytes) } }
+                synchronized(thumbMemoryCache) { thumbMemoryCache[key] = largeBytes }
+                return largeBytes
+            }
+            return thumbnail(handle, large = false)
+        }
+
         val bytes = try {
-            if (large) c.getLargeThumb(handle) else c.getThumb(handle)
-        } catch (e: PtpException) {
-            if (large && e.responseCode == PtpRc.OPERATION_NOT_SUPPORTED) {
-                try { c.getThumb(handle) } catch (_: Exception) { null }
-            } else null
+            c.getThumb(handle)
         } catch (_: Exception) {
             null
         } ?: return null
-        runCatching {
-            FileOutputStream(cacheFile).use { it.write(bytes) }
-        }
-        synchronized(thumbMemoryCache) { thumbMemoryCache[handle] = bytes }
+        if (bytes.isEmpty()) return null
+        runCatching { FileOutputStream(cacheFile).use { it.write(bytes) } }
+        synchronized(thumbMemoryCache) { thumbMemoryCache[key] = bytes }
         return bytes
     }
 
     fun invalidateThumb(handle: Long) {
-        synchronized(thumbMemoryCache) { thumbMemoryCache.remove(handle) }
+        synchronized(thumbMemoryCache) {
+            thumbMemoryCache.remove(ThumbKey(handle, false))
+            thumbMemoryCache.remove(ThumbKey(handle, true))
+        }
     }
 
-    /** Clears the connection (used on manual disconnect). */
+    suspend fun clearThumbCache(): Int = withContext(Dispatchers.IO) {
+        synchronized(thumbMemoryCache) { thumbMemoryCache.clear() }
+        val files = cachedThumbCacheDir.listFiles() ?: return@withContext 0
+        var count = 0
+        for (f in files) {
+            if (f.delete()) count++
+        }
+        count
+    }
+
+    suspend fun thumbCacheBytes(): Long = withContext(Dispatchers.IO) {
+        cachedThumbCacheDir.listFiles()?.sumOf { it.length() } ?: 0L
+    }
+
     fun disconnect() {
         reconnectJob?.cancel()
+        invalidateBrowse()
         lastIp = null
         val c = client
         client = null
         if (c != null) {
-            scope.launch {
+            closeJob = scope.launch {
                 runCatching { c.close() }
-                _state.value = SessionState.Disconnected
+                if (client == null && _state.value !is SessionState.Connecting && _state.value !is SessionState.Discovering) {
+                    _state.value = SessionState.Disconnected
+                }
             }
         } else {
             _state.value = SessionState.Disconnected
@@ -433,7 +544,17 @@ class CameraSession(
         _folders.value = emptyList()
         _folderPath.value = emptyList()
         _storages.value = emptyList()
+        _transferQueueObjects.value = emptyList()
+        _transferQueueError.value = null
+        _accessDeniedHint.value = false
+        _capabilities.value = CameraCapabilities()
         _battery.value = null
+    }
+
+    /** Disconnects any active camera session and awaits socket teardown before switching targets. */
+    suspend fun disconnectAndAwait() {
+        disconnect()
+        closeJob?.join()
     }
 
     fun shutdown() {
@@ -443,8 +564,6 @@ class CameraSession(
 
     companion object {
         private const val TAG = "Nikonsnap"
-
-        /** Objects resolved per incremental batch while listing a folder. */
         private const val BATCH_SIZE = 15
     }
 }

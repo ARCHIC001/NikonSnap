@@ -44,6 +44,7 @@ class PtpIpClient(
     var dialTimeoutMs: Long = 10_000
 
     /** App-level keep-alive interval; 0 disables. */
+    @Volatile
     var keepAliveIntervalMs: Long = 9_000
 
     /**
@@ -141,6 +142,10 @@ class PtpIpClient(
                 if (e.responseCode != PtpRc.SESSION_ALREADY_OPEN) throw e
             }
         } catch (e: Exception) {
+            keepAliveJob?.cancel()
+            keepAliveJob = null
+            scope?.cancel()
+            scope = null
             try { cmd.close() } catch (_: Exception) {}
             cmdSocket = null
             evtSocket?.let { try { it.close() } catch (_: Exception) {} }
@@ -230,11 +235,14 @@ class PtpIpClient(
     }
 
     private fun startKeepAlive(scope: CoroutineScope) {
+        keepAliveJob?.cancel()
         keepAliveJob = scope.launch {
             while (isActive && isConnected) {
-                delay(keepAliveIntervalMs)
+                val interval = keepAliveIntervalMs
+                if (interval <= 0) break
+                delay(interval)
                 val idleFor = System.currentTimeMillis() - lastActivityMs
-                if (idleFor >= keepAliveIntervalMs && isConnected) {
+                if (idleFor >= interval && isConnected) {
                     try {
                         // Cheap round-trip; also detects a dead socket early.
                         getStorageIds()
@@ -243,6 +251,17 @@ class PtpIpClient(
                     }
                 }
             }
+        }
+    }
+
+    /** Updates the keep-alive interval live; 0 disables keep-alive. */
+    fun updateKeepAliveInterval(intervalMs: Long) {
+        keepAliveIntervalMs = intervalMs
+        keepAliveJob?.cancel()
+        keepAliveJob = null
+        val s = scope
+        if (intervalMs > 0 && isConnected && s != null) {
+            startKeepAlive(s)
         }
     }
 
@@ -502,6 +521,12 @@ class PtpIpClient(
         }
         val resp = transact(PtpOp.GET_PARTIAL_OBJECT, longArrayOf(handle, offset, maxBytes), dataIn = counting)
         return if (resp.params.isNotEmpty()) resp.params[0] else written
+    }
+
+    /** Nikon vendor 0x9407: locks (true = 3) or unlocks (false = 0) the
+     *  camera's "Send to smart device" queue while reading it. */
+    suspend fun setTransferListLock(locked: Boolean) {
+        transact(PtpOp.NIKON_SET_TRANSFER_LIST_LOCK, longArrayOf(if (locked) 3L else 0L))
     }
 
     /** Nikon vendor 0x9408: handles the user marked for "Send to smart device". */

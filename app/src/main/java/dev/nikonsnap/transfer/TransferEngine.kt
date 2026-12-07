@@ -6,10 +6,15 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.util.Log
 import dev.nikonsnap.camera.CameraObject
 import dev.nikonsnap.camera.CameraSession
+import dev.nikonsnap.camera.SessionState
 import dev.nikonsnap.data.TransferDao
 import dev.nikonsnap.data.TransferJob
+import dev.nikonsnap.ptpip.PtpException
+import dev.nikonsnap.ptpip.PtpRc
+import dev.nikonsnap.ptpip.PtpTransportException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -17,19 +22,33 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.EOFException
 import java.io.File
-import java.io.FileOutputStream
 import java.io.IOException
 import java.io.OutputStream
+import java.io.RandomAccessFile
+import java.net.SocketException
+import java.util.Collections
 import java.util.concurrent.atomic.AtomicBoolean
+
+data class TransferStats(
+    val activeJobId: Long,
+    val handle: Long,
+    val activeJobBytes: Long,
+    val bytesPerSec: Double,
+    val etaSeconds: Long?,
+    val queueRemainingBytes: Long,
+)
 
 /**
  * Downloads photos from the camera to the phone: a serial worker drains the
- * queue, streaming each object with 4 MiB GetPartialObject chunks so an
- * interrupted transfer resumes from the exact byte offset after a reconnect.
- * Finished files are published to MediaStore (Pictures/Nikonsnap).
+ * queue, streaming each object with 4 MiB GetPartialObject chunks (falling back
+ * to GetObject when unsupported) so an interrupted transfer resumes from the
+ * exact byte offset after a reconnect. Finished files are published to
+ * MediaStore (Pictures/Nikonsnap).
  */
 class TransferEngine(
     private val appContext: Context,
@@ -37,19 +56,35 @@ class TransferEngine(
     private val session: CameraSession,
     private val scope: CoroutineScope,
 ) {
-
     private val _busy = MutableStateFlow(false)
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
 
     private val _activeHandle = MutableStateFlow<Long?>(null)
     val activeHandle: StateFlow<Long?> = _activeHandle.asStateFlow()
 
+    private val _stats = MutableStateFlow<TransferStats?>(null)
+    val stats: StateFlow<TransferStats?> = _stats.asStateFlow()
+
     private val running = AtomicBoolean(true)
+    private val cancelledJobIds = Collections.synchronizedSet(mutableSetOf<Long>())
+    private val pausedByUserIds = Collections.synchronizedSet(mutableSetOf<Long>())
+    private val speedometer = Speedometer()
+
+    @Volatile
+    var organizeByModelAndDate: Boolean = false
 
     // NB: must be declared after every field workerLoop() touches — the scope
     // may run on Dispatchers.Main.immediate and execute workerLoop() during
     // construction, before later-declared fields are initialised.
     private val workerJob: Job = scope.launch { workerLoop() }
+
+    private val reconnectObserverJob: Job = scope.launch {
+        session.state.collectLatest { state ->
+            if (state is SessionState.Connected) {
+                kickWorker()
+            }
+        }
+    }
 
     private val stageDir: File
         get() = File(
@@ -57,46 +92,87 @@ class TransferEngine(
             "nikonsnap/staging",
         ).apply { mkdirs() }
 
-    /** Marks interrupted jobs as paused so the worker can resume them. */
+    /** Marks interrupted jobs as paused (waiting for reconnect) so the worker can resume them. */
     suspend fun recoverInterrupted() {
         withContext(Dispatchers.IO) {
             dao.byStatus(TransferJob.STATUS_DOWNLOADING).forEach {
                 dao.updateProgress(it.id, TransferJob.STATUS_PAUSED, it.transferredBytes)
             }
         }
+        kickWorker()
     }
 
-    suspend fun enqueue(obj: CameraObject) {
-        if (dao.findActiveByHandle(obj.handle) != null) return
-        val id = dao.insert(
+    suspend fun enqueue(
+        obj: CameraObject,
+        cameraModel: String = "",
+        jpegPreset: JpegExportPreset = JpegExportPreset.ORIGINAL,
+    ) {
+        val targetMp = if (obj.isJpeg) jpegPreset.targetMegapixels else 0
+        if (dao.findActiveByHandle(obj.handle, targetMp) != null) return
+        dao.insert(
             TransferJob(
                 handle = obj.handle,
                 storageId = obj.storageId,
                 filename = obj.filename,
                 format = obj.format,
                 totalBytes = obj.size,
+                cameraModel = cameraModel,
+                captureDate = obj.captureDate,
+                jpegTargetMp = targetMp,
             )
         )
         kickWorker()
     }
 
+    suspend fun pause(jobId: Long) {
+        val job = dao.findById(jobId) ?: return
+        when (job.status) {
+            TransferJob.STATUS_QUEUED, TransferJob.STATUS_PAUSED -> {
+                dao.updateProgress(jobId, TransferJob.STATUS_USER_PAUSED, job.transferredBytes)
+            }
+            TransferJob.STATUS_DOWNLOADING -> {
+                pausedByUserIds.add(jobId)
+                dao.updateProgress(jobId, TransferJob.STATUS_USER_PAUSED, job.transferredBytes)
+            }
+        }
+    }
+
+    suspend fun resume(jobId: Long) {
+        val job = dao.findById(jobId) ?: return
+        if (job.status == TransferJob.STATUS_USER_PAUSED || job.status == TransferJob.STATUS_PAUSED) {
+            pausedByUserIds.remove(jobId)
+            dao.updateProgress(jobId, TransferJob.STATUS_QUEUED, job.transferredBytes)
+            kickWorker()
+        }
+    }
+
     suspend fun retry(jobId: Long) {
-        val job = dao.byStatus(TransferJob.STATUS_FAILED).find { it.id == jobId } ?: return
-        dao.updateProgress(jobId, TransferJob.STATUS_QUEUED, job.transferredBytes)
-        kickWorker()
+        val job = dao.findById(jobId) ?: return
+        if (job.status == TransferJob.STATUS_FAILED) {
+            dao.updateFailure(jobId, TransferJob.STATUS_QUEUED, job.transferredBytes, "")
+            kickWorker()
+        }
     }
 
     suspend fun cancel(jobId: Long) {
-        val job = dao.byStatus(TransferJob.STATUS_DOWNLOADING).find { it.id == jobId }
+        val job = dao.findById(jobId)
+        cancelledJobIds.add(jobId)
+        pausedByUserIds.remove(jobId)
         dao.delete(jobId)
         if (job != null) {
-            // aborting an in-flight transfer: the next loop iteration is fine,
-            // the file is removed below by deleteStaleFiles
+            withContext(Dispatchers.IO) {
+                deleteStagingFilesFor(job)
+            }
         }
-        deleteStaleFiles()
     }
 
-    private fun kickWorker() {
+    suspend fun clearCompleted() {
+        withContext(Dispatchers.IO) {
+            dao.clearCompleted()
+        }
+    }
+
+    fun kickWorker() {
         if (_busy.value) return
         scope.launch { workerLoop() }
     }
@@ -105,14 +181,22 @@ class TransferEngine(
         if (!running.compareAndSet(true, false)) return
         try {
             while (true) {
-                val next = dao.byStatus(TransferJob.STATUS_QUEUED).minByOrNull { it.createdAt }
-                    ?: dao.byStatus(TransferJob.STATUS_PAUSED).minByOrNull { it.createdAt }
+                val next = dao.byStatus(TransferJob.STATUS_QUEUED).firstOrNull()
+                    ?: dao.byStatus(TransferJob.STATUS_PAUSED).firstOrNull()
                     ?: break
+                if (!session.isConnected) {
+                    // Wait for reconnect; if still disconnected, leave jobs paused until Connected state fires kickWorker().
+                    if (next.status == TransferJob.STATUS_QUEUED) {
+                        dao.updateProgress(next.id, TransferJob.STATUS_PAUSED, next.transferredBytes)
+                    }
+                    break
+                }
                 _busy.value = true
                 _activeHandle.value = next.handle
                 process(next)
             }
         } finally {
+            _stats.value = null
             _busy.value = false
             _activeHandle.value = null
             running.set(true)
@@ -120,67 +204,243 @@ class TransferEngine(
     }
 
     private suspend fun process(job: TransferJob) {
+        if (cancelledJobIds.remove(job.id)) return
+        if (pausedByUserIds.remove(job.id)) {
+            dao.updateProgress(job.id, TransferJob.STATUS_USER_PAUSED, job.transferredBytes)
+            return
+        }
         val client = session.client ?: run {
             dao.updateProgress(job.id, TransferJob.STATUS_PAUSED, job.transferredBytes)
             return
         }
+
         dao.updateProgress(job.id, TransferJob.STATUS_DOWNLOADING, job.transferredBytes)
-        val target = File(stageDir, job.filename)
-        val part = File(stageDir, job.filename + ".part")
-        var offset = job.transferredBytes
+        speedometer.reset()
+
+        val stageStem = stagingStem(job)
+        val target = File(stageDir, stageStem)
+        val part = File(stageDir, "$stageStem.part")
+        var offset = job.transferredBytes.coerceAtLeast(0L)
+        if (job.totalBytes > 0L) {
+            offset = offset.coerceAtMost(job.totalBytes)
+        }
+        if (part.exists() && part.length() < offset) {
+            offset = part.length()
+        }
 
         try {
+            var queuedOthersBytes = computeQueuedOthersBytes(job.id)
             withContext(Dispatchers.IO) {
-                // RandomAccessFile: seek to the resume offset and truncate any
-                // stray bytes so a re-run after an interrupted transfer writes
-                // at exactly the right position.
-                val raf = java.io.RandomAccessFile(part, "rw")
-                val out: OutputStream = object : OutputStream() {
-                    override fun write(b: Int) { raf.write(b) }
-                    override fun write(b: ByteArray, off: Int, len: Int) { raf.write(b, off, len) }
-                    override fun flush() { raf.fd.sync() }
-                }
+                val raf = RandomAccessFile(part, "rw")
                 try {
                     raf.setLength(offset)
                     raf.seek(offset)
-                    while (offset < job.totalBytes) {
+
+                    var usePartial = session.capabilities.value.supportsPartialObject
+                    var lastReportTimeMs = 0L
+
+                    val streamingOut = object : OutputStream() {
+                        private var liveBytes = offset
+
+                        fun resetBase(base: Long) {
+                            liveBytes = base
+                        }
+
+                        override fun write(b: Int) {
+                            raf.write(b)
+                            onChunkBytes(1)
+                        }
+
+                        override fun write(b: ByteArray, off: Int, len: Int) {
+                            if (len <= 0) return
+                            raf.write(b, off, len)
+                            onChunkBytes(len)
+                        }
+
+                        private fun onChunkBytes(len: Int) {
+                            liveBytes += len
+                            speedometer.addBytes(len.toLong())
+                            val now = System.currentTimeMillis()
+                            if (now - lastReportTimeMs >= PROGRESS_UPDATE_INTERVAL_MS) {
+                                lastReportTimeMs = now
+                                publishLiveStats(job, liveBytes, queuedOthersBytes)
+                            }
+                        }
+
+                        override fun flush() {
+                            raf.fd.sync()
+                        }
+                    }
+
+                    if (!usePartial && offset > 0L) {
+                        offset = 0L
+                        raf.setLength(0L)
+                        raf.seek(0L)
+                        streamingOut.resetBase(0L)
+                        dao.updateProgress(job.id, TransferJob.STATUS_DOWNLOADING, 0L)
+                    }
+
+                    while (offset < job.totalBytes || (job.totalBytes == 0L && offset == 0L)) {
+                        if (cancelledJobIds.contains(job.id)) throw CancelledException()
+                        if (pausedByUserIds.contains(job.id)) throw PausedByUserException()
                         if (!session.isConnected) {
-                            out.flush()
+                            streamingOut.flush()
                             throw NotConnectedException()
                         }
-                        val remaining = job.totalBytes - offset
-                        val chunk = minOf(remaining, CHUNK_SIZE)
-                        val before = offset
-                        val written = client.getPartialObject(job.handle, offset, chunk, out)
-                        offset += written
-                        if (written == 0L && offset == before) {
-                            // Camera returned no data; avoid a busy loop.
-                            throw IOException("no data from camera at offset $offset")
+
+                        if (usePartial && job.totalBytes > 0L) {
+                            val remaining = job.totalBytes - offset
+                            val chunk = minOf(remaining, CHUNK_SIZE)
+                            val before = offset
+                            streamingOut.resetBase(before)
+                            try {
+                                val written = client.getPartialObject(job.handle, offset, chunk, streamingOut)
+                                offset += written
+                                if (written == 0L && offset == before) {
+                                    throw IOException("相机未返回文件数据（offset=$offset）")
+                                }
+                            } catch (e: PtpException) {
+                                if (e.responseCode == PtpRc.OPERATION_NOT_SUPPORTED ||
+                                    e.responseCode == PtpRc.PARAMETER_NOT_SUPPORTED
+                                ) {
+                                    Log.w(TAG, "GetPartialObject unsupported (${PtpRc.name(e.responseCode)}), falling back to GetObject")
+                                    usePartial = false
+                                    offset = 0L
+                                    raf.setLength(0L)
+                                    raf.seek(0L)
+                                    streamingOut.resetBase(0L)
+                                    dao.updateProgress(job.id, TransferJob.STATUS_DOWNLOADING, 0L)
+                                    continue
+                                }
+                                throw e
+                            }
+                        } else {
+                            // Full-object fallback for cameras without GetPartialObject (0x101B)
+                            offset = 0L
+                            raf.setLength(0L)
+                            raf.seek(0L)
+                            streamingOut.resetBase(0L)
+                            var fullWritten = 0L
+                            val countingFullOut = object : OutputStream() {
+                                override fun write(b: Int) {
+                                    streamingOut.write(b)
+                                    fullWritten++
+                                }
+
+                                override fun write(b: ByteArray, off: Int, len: Int) {
+                                    streamingOut.write(b, off, len)
+                                    fullWritten += len
+                                }
+
+                                override fun flush() = streamingOut.flush()
+                            }
+                            client.getObject(job.handle, countingFullOut)
+                            offset = fullWritten
                         }
-                        if (offset > before) {
+
+                        if (!cancelledJobIds.contains(job.id) && !pausedByUserIds.contains(job.id)) {
                             dao.updateProgress(job.id, TransferJob.STATUS_DOWNLOADING, offset)
+                            queuedOthersBytes = computeQueuedOthersBytes(job.id)
+                            publishLiveStats(job, offset, queuedOthersBytes)
                         }
+                        if (job.totalBytes == 0L) break
                     }
                 } finally {
                     raf.close()
                 }
             }
-            if (offset < job.totalBytes) throw IOException("incomplete transfer")
 
-            // Move to final name and publish to MediaStore.
-            part.renameTo(target)
-            publishToMediaStore(target, job)
+            if (cancelledJobIds.remove(job.id)) {
+                withContext(Dispatchers.IO) { deleteStagingFilesFor(job) }
+                return
+            }
+            if (pausedByUserIds.remove(job.id)) {
+                dao.updateProgress(job.id, TransferJob.STATUS_USER_PAUSED, offset)
+                return
+            }
+            if (job.totalBytes > 0L && offset < job.totalBytes) {
+                throw IOException("传输不完整（$offset / ${job.totalBytes} 字节）")
+            }
 
-            dao.updateProgress(job.id, TransferJob.STATUS_DONE, job.totalBytes)
-            // DB update with localPath
-            dao.update(job.copy(status = TransferJob.STATUS_DONE, transferredBytes = job.totalBytes, finishedAt = System.currentTimeMillis()))
+            val savedUri = withContext(Dispatchers.IO) {
+                if (target.exists()) target.delete()
+                if (!part.renameTo(target)) {
+                    throw IOException("无法整理临时文件：${part.name}")
+                }
+                val isJpeg = job.format == 0x3801 ||
+                    job.filename.endsWith(".jpg", ignoreCase = true) ||
+                    job.filename.endsWith(".jpeg", ignoreCase = true)
+                val preset = if (isJpeg) JpegExportPreset.fromTargetMp(job.jpegTargetMp) else JpegExportPreset.ORIGINAL
+                val fileToPublish = if (preset != JpegExportPreset.ORIGINAL) {
+                    JpegResizer.resizeJpegFile(target, preset)
+                } else {
+                    target
+                }
+                val displayName = JpegResizer.outputDisplayName(job.filename, preset)
+                try {
+                    publishToMediaStore(fileToPublish, job, displayName)
+                } finally {
+                    if (fileToPublish !== target) fileToPublish.delete()
+                    target.delete()
+                }
+            }
+
+            val finalTotal = if (job.totalBytes > 0L) job.totalBytes else offset
+            dao.update(
+                job.copy(
+                    status = TransferJob.STATUS_DONE,
+                    totalBytes = finalTotal,
+                    transferredBytes = finalTotal,
+                    finishedAt = System.currentTimeMillis(),
+                    localPath = savedUri.toString(),
+                    errorMessage = "",
+                )
+            )
+        } catch (_: CancelledException) {
+            cancelledJobIds.remove(job.id)
+            withContext(Dispatchers.IO) { deleteStagingFilesFor(job) }
+        } catch (_: PausedByUserException) {
+            pausedByUserIds.remove(job.id)
+            dao.updateProgress(job.id, TransferJob.STATUS_USER_PAUSED, offset)
         } catch (e: NotConnectedException) {
             dao.updateProgress(job.id, TransferJob.STATUS_PAUSED, offset)
-            // Wait for the session to come back, then re-enter the loop.
             waitForReconnect()
         } catch (e: Exception) {
-            dao.updateProgress(job.id, TransferJob.STATUS_PAUSED, offset)
+            if (isConnectionLoss(e) || !session.isConnected) {
+                dao.updateProgress(job.id, TransferJob.STATUS_PAUSED, offset)
+                waitForReconnect()
+            } else {
+                val msg = formatFailureMessage(e)
+                Log.e(TAG, "transfer failed for ${job.filename}: $msg", e)
+                dao.updateFailure(job.id, TransferJob.STATUS_FAILED, offset, msg)
+            }
+        } finally {
+            _stats.value = null
         }
+    }
+
+    private suspend fun computeQueuedOthersBytes(activeJobId: Long): Long = runCatching {
+        dao.byStatus(TransferJob.STATUS_QUEUED)
+            .filter { it.id != activeJobId }
+            .sumOf { (it.totalBytes - it.transferredBytes).coerceAtLeast(0L) } +
+            dao.byStatus(TransferJob.STATUS_PAUSED)
+                .filter { it.id != activeJobId }
+                .sumOf { (it.totalBytes - it.transferredBytes).coerceAtLeast(0L) }
+    }.getOrDefault(0L)
+
+    private fun publishLiveStats(job: TransferJob, currentFileBytes: Long, queuedOthers: Long) {
+        val currentRemaining = (job.totalBytes - currentFileBytes).coerceAtLeast(0L)
+        val totalRemaining = currentRemaining + queuedOthers
+        val speed = speedometer.bytesPerSecond()
+        val eta = Speedometer.estimateEtaSeconds(speed, totalRemaining)
+        _stats.value = TransferStats(
+            activeJobId = job.id,
+            handle = job.handle,
+            activeJobBytes = currentFileBytes,
+            bytesPerSec = speed,
+            etaSeconds = eta,
+            queueRemainingBytes = totalRemaining,
+        )
     }
 
     private suspend fun waitForReconnect() {
@@ -191,55 +451,172 @@ class TransferEngine(
         }
     }
 
-    private fun publishToMediaStore(file: File, job: TransferJob) {
-        val isVideo = job.format == 0x300D
+    private fun isConnectionLoss(e: Throwable): Boolean =
+        e is NotConnectedException ||
+            e is PtpTransportException ||
+            e is SocketException ||
+            e is EOFException
+
+    private fun formatFailureMessage(e: Throwable): String = when (e) {
+        is PtpException -> when (e.responseCode) {
+            PtpRc.ACCESS_DENIED -> "相机拒绝访问（${PtpRc.name(e.responseCode)}）"
+            PtpRc.INVALID_OBJECT_HANDLE -> "相机中已找不到该文件"
+            PtpRc.STORE_NOT_AVAILABLE -> "相机存储卡不可用"
+            else -> "相机返回错误：${PtpRc.name(e.responseCode)}"
+        }
+        else -> e.message ?: "下载失败"
+    }
+
+    private fun publishToMediaStore(
+        file: File,
+        job: TransferJob,
+        displayName: String = job.filename,
+    ): Uri {
+        val isVideo = isVideoFile(job.format, displayName)
+        val isRawVideo = isRawVideoFile(job.format, displayName)
         val collection = if (isVideo) MediaStore.Video.Media.EXTERNAL_CONTENT_URI
         else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        val relPath = buildMediaStoreRelativePath(
+            organize = organizeByModelAndDate,
+            cameraModel = job.cameraModel,
+            captureDate = job.captureDate,
+            isVideo = isVideo,
+        )
+        val resolver = appContext.contentResolver
         val values = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, job.filename)
-            put(MediaStore.MediaColumns.MIME_TYPE, mimeFor(job.filename))
-            put(MediaStore.MediaColumns.RELATIVE_PATH, "Pictures/Nikonsnap")
+            put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+            put(MediaStore.MediaColumns.MIME_TYPE, mimeFor(displayName))
+            put(MediaStore.MediaColumns.RELATIVE_PATH, relPath)
             put(MediaStore.MediaColumns.SIZE, file.length())
             if (Build.VERSION.SDK_INT >= 29) {
                 put(MediaStore.MediaColumns.IS_PENDING, 1)
             }
         }
-        val resolver = appContext.contentResolver
-        val uri: Uri? = resolver.insert(collection, values)
-        if (uri != null) {
-            resolver.openOutputStream(uri)?.use { out ->
-                file.inputStream().use { it.copyTo(out) }
+        val uri: Uri = try {
+            resolver.insert(collection, values)
+        } catch (e: IllegalArgumentException) {
+            if (!isRawVideo) throw e
+            null
+        } ?: if (isRawVideo) {
+            // Strict Scoped Storage video tables may reject video/x-nikon-nev or video/x-red-r3d;
+            // fall back cleanly to Downloads/Nikonsnap without mangling .NEV / .R3D.
+            val fallbackRelPath = buildMediaStoreRelativePath(
+                organize = organizeByModelAndDate,
+                cameraModel = job.cameraModel,
+                captureDate = job.captureDate,
+                isVideo = true,
+            ).replaceFirst("Movies/", "Download/")
+            val dlValues = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+                put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream")
+                put(MediaStore.MediaColumns.RELATIVE_PATH, fallbackRelPath)
+                put(MediaStore.MediaColumns.SIZE, file.length())
+                if (Build.VERSION.SDK_INT >= 29) {
+                    put(MediaStore.MediaColumns.IS_PENDING, 1)
+                }
+            }
+            resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, dlValues)
+                ?: throw IOException("无法保存 RAW 视频（MediaStore insert 失败）")
+        } else {
+            throw IOException("无法写入系统相册（MediaStore insert 失败）")
+        }
+        try {
+            val out = resolver.openOutputStream(uri)
+                ?: throw IOException("无法打开相册输出流")
+            out.use { stream ->
+                file.inputStream().use { input -> input.copyTo(stream) }
             }
             if (Build.VERSION.SDK_INT >= 29) {
                 values.clear()
                 values.put(MediaStore.MediaColumns.IS_PENDING, 0)
                 resolver.update(uri, values, null, null)
             }
+        } catch (e: Exception) {
+            runCatching { resolver.delete(uri, null, null) }
+            throw e
         }
-        file.delete()
+        return uri
     }
 
-    private fun deleteStaleFiles() {
-        stageDir.listFiles()?.forEach { f ->
-            if (f.name.endsWith(".part")) f.delete()
-        }
+    private fun stagingStem(job: TransferJob): String =
+        if (job.jpegTargetMp > 0) "mp${job.jpegTargetMp}_${job.filename}" else job.filename
+
+    private fun deleteStagingFilesFor(job: TransferJob) {
+        val stem = stagingStem(job)
+        File(stageDir, "$stem.part").delete()
+        File(stageDir, stem).delete()
     }
 
-    private fun mimeFor(filename: String): String = when (filename.substringAfterLast('.').uppercase()) {
+    internal fun mimeFor(filename: String): String = when (filename.substringAfterLast('.').uppercase()) {
         "JPG", "JPEG" -> "image/jpeg"
+        "HIF", "HEIF", "HEIC" -> "image/heif"
         "NEF" -> "image/x-nikon-nef"
         "PNG" -> "image/png"
-        "HEIF", "HEIC" -> "image/heif"
         "MOV" -> "video/quicktime"
         "MP4" -> "video/mp4"
+        "NEV", "NRAW" -> "video/x-nikon-nev"
+        "R3D" -> "video/x-red-r3d"
         else -> "application/octet-stream"
     }
 
     class NotConnectedException : Exception("camera disconnected")
+    private class CancelledException : Exception("job cancelled")
+    private class PausedByUserException : Exception("job paused by user")
 
     companion object {
-        // 1 MiB chunks: smooth progress updates over Wi-Fi without adding
-        // meaningful round-trip overhead.
-        const val CHUNK_SIZE = 1L * 1024 * 1024
+        private const val TAG = "Nikonsnap"
+        private const val PROGRESS_UPDATE_INTERVAL_MS = 250L
+
+        // 4 MiB chunks: high Wi-Fi throughput while intra-chunk OutputStream
+        // still updates live progress & speed every ~250 ms.
+        const val CHUNK_SIZE = 4L * 1024 * 1024
+
+        fun isNrawFile(format: Int, filename: String): Boolean {
+            val ext = filename.substringAfterLast('.', "").uppercase()
+            return format == 0xB984 || ext == "NEV" || ext == "NRAW"
+        }
+
+        fun isRedRawFile(format: Int, filename: String): Boolean {
+            val ext = filename.substringAfterLast('.', "").uppercase()
+            return format == 0xB985 || ext == "R3D"
+        }
+
+        fun isRawVideoFile(format: Int, filename: String): Boolean =
+            isNrawFile(format, filename) || isRedRawFile(format, filename)
+
+        fun isVideoFile(format: Int, filename: String): Boolean {
+            val ext = filename.substringAfterLast('.', "").uppercase()
+            return isRawVideoFile(format, filename) ||
+                format == 0x300D ||
+                format == 0xB982 ||
+                ext == "MOV" ||
+                ext == "MP4"
+        }
+
+        fun buildMediaStoreRelativePath(
+            organize: Boolean,
+            cameraModel: String,
+            captureDate: String,
+            isVideo: Boolean = false,
+        ): String {
+            val base = if (isVideo) "Movies/Nikonsnap" else "Pictures/Nikonsnap"
+            if (!organize) return base
+            val modelPart = cameraModel.trim()
+                .replace(Regex("[^A-Za-z0-9._-]"), "_")
+                .trim('_')
+            val digits = captureDate.filter { it.isDigit() }
+            val ym = if (digits.length >= 6) digits.substring(0, 6) else ""
+            return buildString {
+                append(base)
+                if (modelPart.isNotEmpty()) {
+                    append('/')
+                    append(modelPart)
+                }
+                if (ym.isNotEmpty()) {
+                    append('/')
+                    append(ym)
+                }
+            }
+        }
     }
 }

@@ -1,21 +1,27 @@
 package dev.nikonsnap.ui
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CloudDownload
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.PhotoLibrary
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.activity.compose.BackHandler
-import androidx.compose.material3.Scaffold
+import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Text
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -24,22 +30,44 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.background
+import dev.nikonsnap.camera.CameraObject
 import dev.nikonsnap.camera.SessionState
+import dev.nikonsnap.data.TransferJob
+import dev.nikonsnap.ui.components.AuroraMood
+import dev.nikonsnap.ui.components.FloatingTabItem
+import dev.nikonsnap.ui.components.LiquidAuroraBackdrop
+import dev.nikonsnap.ui.components.LiquidGlassTabBar
+import dev.nikonsnap.ui.theme.MixedText
+import dev.nikonsnap.ui.theme.NikonsnapColors
 import dev.nikonsnap.ui.theme.NikonsnapTheme
+import dev.nikonsnap.ui.theme.NikonsnapType
 
 private enum class Tab(val label: String, val icon: ImageVector) {
-    Connect("连接", Icons.Filled.Home),
-    Gallery("相册", Icons.Filled.PhotoLibrary),
-    Transfers("传输", Icons.Filled.CloudDownload),
+    Connect("连接", Icons.Rounded.CameraAlt),
+    Gallery("相册", Icons.Rounded.PhotoLibrary),
+    Transfers("传输", Icons.Rounded.CloudDownload),
+    Settings("设置", Icons.Rounded.Tune),
 }
 
-/** App shell: three tabs + error snackbar. */
+/**
+ * Root shell: live GPU AGSL atmospheric aurora canvas + Liquid Glass screens +
+ * spring-gliding Liquid Glass navigation dock + full-screen darkroom loupe.
+ */
 @Composable
 fun AppRoot(viewModel: MainViewModel, onRequestPermissions: () -> Unit = {}) {
     val uiState by viewModel.uiState.collectAsState()
     var currentTab by rememberSaveable { mutableStateOf(Tab.Connect) }
+    var gallerySelection by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var gallerySelectionMode by remember { mutableStateOf(false) }
+    var previewData by remember { mutableStateOf<Pair<List<CameraObject>, Int>?>(null) }
+    var pendingDownloadItems by remember { mutableStateOf<List<CameraObject>?>(null) }
     val snackbar = remember { SnackbarHostState() }
 
     LaunchedEffect(uiState.errorMessage) {
@@ -49,75 +77,240 @@ fun AppRoot(viewModel: MainViewModel, onRequestPermissions: () -> Unit = {}) {
         }
     }
 
+    val downloadedHandles = remember(uiState.transfers) {
+        uiState.transfers
+            .filter { it.status == TransferJob.STATUS_DONE }
+            .map { it.handle }
+            .toSet()
+    }
+
+    val hasActiveTransfers = uiState.transfers.any {
+        it.status == TransferJob.STATUS_QUEUED || it.status == TransferJob.STATUS_DOWNLOADING
+    }
+
+    val connectingNow = uiState.connectingInProgress ||
+        uiState.sessionState is SessionState.Connecting ||
+        uiState.sessionState is SessionState.Discovering ||
+        uiState.sessionState is SessionState.Reconnecting
+
+    val auroraMood = when (currentTab) {
+        Tab.Gallery -> AuroraMood.GALLERY
+        Tab.Transfers -> if (hasActiveTransfers) AuroraMood.TRANSFER else AuroraMood.STANDBY
+        Tab.Settings -> AuroraMood.STANDBY
+        Tab.Connect -> when {
+            uiState.sessionState is SessionState.Connected -> AuroraMood.CONNECTED
+            connectingNow -> AuroraMood.SEARCHING
+            uiState.onCameraNetwork -> AuroraMood.READY
+            else -> AuroraMood.STANDBY
+        }
+    }
+
     NikonsnapTheme {
-        Scaffold(
-            bottomBar = {
-                NavigationBar {
-                    Tab.entries.forEach { tab ->
-                        NavigationBarItem(
-                            selected = currentTab == tab,
-                            onClick = { currentTab = tab },
-                            icon = { Icon(tab.icon, contentDescription = tab.label) },
-                            label = { Text(tab.label) },
+        val p = NikonsnapColors
+        Box(modifier = Modifier.fillMaxSize()) {
+            // Live volumetric GPU aurora flowing behind every Liquid Glass layer
+            LiquidAuroraBackdrop(mood = auroraMood)
+
+            Box(
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                AnimatedContent(
+                    targetState = currentTab,
+                    transitionSpec = {
+                        fadeIn(tween(180, delayMillis = 60)) togetherWith fadeOut(tween(100))
+                    },
+                    label = "tab-content",
+                ) { tab ->
+                    when (tab) {
+                        Tab.Connect -> ConnectScreen(
+                            wifiSsid = uiState.wifiSsid,
+                            wifiGateway = uiState.wifiGateway,
+                            onWifi = uiState.onWifi,
+                            onCameraNetwork = uiState.onCameraNetwork,
+                            wifiLostDuringSession = uiState.wifiLostDuringSession,
+                            lastIp = uiState.lastIp,
+                            lastCameraName = uiState.lastName,
+                            subnetScanEnabled = uiState.subnetScanEnabled,
+                            sessionState = uiState.sessionState,
+                            connecting = uiState.connectingInProgress ||
+                                uiState.sessionState is SessionState.Connecting ||
+                                uiState.sessionState is SessionState.Discovering,
+                            storages = uiState.storages,
+                            onConnect = viewModel::connect,
+                            onConnectManual = viewModel::connectManual,
+                            onDisconnect = viewModel::disconnect,
+                            onReconnect = viewModel::reconnectCamera,
+                            onOpenWifiSettings = viewModel::openWifiSettings,
+                            onDismissWifiLost = viewModel::dismissWifiLostBanner,
+                            onGoGallery = { currentTab = Tab.Gallery },
                         )
-                    }
-                }
-            },
-            snackbarHost = { SnackbarHost(snackbar) },
-        ) { padding ->
-            // Apply the scaffold's system-bar insets so content never overlaps
-            // the status bar / navigation bar (edge-to-edge).
-            Box(Modifier.fillMaxSize().padding(padding)) {
-                when (currentTab) {
-                    Tab.Connect -> ConnectScreen(
-                        wifiSsid = uiState.wifiSsid,
-                        onWifi = uiState.onWifi,
-                        onCameraNetwork = uiState.onCameraNetwork,
-                        sessionState = uiState.sessionState,
-                        battery = uiState.battery,
-                        connecting = uiState.connectingInProgress ||
-                            uiState.sessionState is SessionState.Connecting ||
-                            uiState.sessionState is SessionState.Discovering,
-                        onConnect = viewModel::connect,
-                        onDisconnect = viewModel::disconnect,
-                        onReconnect = viewModel::reconnectCamera,
-                        onOpenWifiSettings = viewModel::openWifiSettings,
-                    )
-                    Tab.Gallery -> {
-                        // Swipe-back inside a folder navigates up one level;
-                        // only the gallery root (and other top-level tabs)
-                        // lets the system back gesture leave the app.
-                        BackHandler(enabled = uiState.folderPath.isNotEmpty()) {
-                            viewModel.goUp()
+                        Tab.Gallery -> {
+                            BackHandler(enabled = uiState.folderPath.isNotEmpty() && previewData == null) {
+                                viewModel.goUp()
+                            }
+                            GalleryScreen(
+                                session = viewModel.session,
+                                objects = uiState.objects,
+                                folders = uiState.folders,
+                                folderPath = uiState.folderPath,
+                                loading = uiState.folderLoading,
+                                storages = uiState.storages,
+                                capabilities = uiState.capabilities,
+                                accessDeniedHint = uiState.accessDeniedHint,
+                                transferQueueObjects = uiState.transferQueueObjects,
+                                transferQueueLoading = uiState.transferQueueLoading,
+                                transferQueueError = uiState.transferQueueError,
+                                downloadedHandles = downloadedHandles,
+                                connected = uiState.sessionState is SessionState.Connected,
+                                selection = gallerySelection,
+                                selectionMode = gallerySelectionMode,
+                                previewOpen = previewData != null,
+                                onSelectionChange = { nextSet, nextMode ->
+                                    gallerySelection = nextSet
+                                    gallerySelectionMode = nextMode
+                                },
+                                onOpenPreview = { items, idx ->
+                                    previewData = items to idx
+                                },
+                                onDownloadSelected = { selected ->
+                                    pendingDownloadItems = selected
+                                },
+                                onRefresh = viewModel::refreshObjects,
+                                onLoadTransferList = viewModel::loadTransferList,
+                                onEnterFolder = viewModel::enterFolder,
+                                onGoUp = viewModel::goUp,
+                                onGoRoot = viewModel::goToRoot,
+                            )
                         }
-                        GalleryScreen(
-                        session = viewModel.session,
-                        objects = uiState.objects,
-                        folders = uiState.folders,
-                        folderPath = uiState.folderPath,
-                        loading = uiState.folderLoading,
-                        storages = uiState.storages,
-                        downloadedHandles = uiState.transfers
-                            .filter { it.status == dev.nikonsnap.data.TransferJob.STATUS_DONE }
-                            .map { it.handle }
-                            .toSet(),
-                        connected = uiState.sessionState is SessionState.Connected,
-                        onDownloadSelected = { selected ->
-                            selected.forEach(viewModel::download)
-                            currentTab = Tab.Transfers
-                        },
-                        onRefresh = viewModel::refreshObjects,
-                        onEnterFolder = viewModel::enterFolder,
-                        onGoUp = viewModel::goUp,
-                        onGoRoot = viewModel::goToRoot,
+                        Tab.Transfers -> TransferScreen(
+                            session = viewModel.session,
+                            transfers = uiState.transfers,
+                            stats = uiState.transferStats,
+                            wifiLostDuringSession = uiState.wifiLostDuringSession,
+                            onPause = viewModel::pauseTransfer,
+                            onResume = viewModel::resumeTransfer,
+                            onRetry = viewModel::retryTransfer,
+                            onCancel = viewModel::cancelTransfer,
+                            onClearHistory = viewModel::clearTransferHistory,
+                            onOpenWifiSettings = viewModel::openWifiSettings,
+                        )
+                        Tab.Settings -> SettingsScreen(
+                            lastCameraName = uiState.lastName,
+                            lastCameraSsid = uiState.lastSsid,
+                            lastCameraIp = uiState.lastIp,
+                            autoReconnect = uiState.autoReconnect,
+                            keepAliveMs = uiState.keepAliveMs,
+                            subnetScanEnabled = uiState.subnetScanEnabled,
+                            organizeByModelAndDate = uiState.organizeByModelAndDate,
+                            thumbCacheBytes = uiState.thumbCacheBytes,
+                            onAutoReconnectChange = viewModel::setAutoReconnect,
+                            onKeepAliveChange = viewModel::setKeepAliveMs,
+                            onSubnetScanChange = viewModel::setSubnetScanEnabled,
+                            onOrganizeChange = viewModel::setOrganizeByModelAndDate,
+                            onClearLastCamera = viewModel::clearSavedCamera,
+                            onClearThumbCache = viewModel::clearThumbCache,
+                            onRefreshCacheSize = viewModel::refreshThumbCacheSize,
                         )
                     }
-                    Tab.Transfers -> TransferScreen(
-                        transfers = uiState.transfers,
-                        onRetry = viewModel::retryTransfer,
-                        onCancel = viewModel::cancelTransfer,
+                }
+            }
+
+            // Soft bottom dissolve scrim under the Liquid Glass dock on scrolling tabs
+            if (currentTab != Tab.Connect) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(98.dp)
+                        .align(Alignment.BottomCenter)
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    p.canvasBottom.copy(alpha = 0.85f),
+                                    p.canvasBottom.copy(alpha = 0.96f),
+                                )
+                            )
+                        ),
+                )
+            }
+
+            SnackbarHost(
+                hostState = snackbar,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = 82.dp, start = 20.dp, end = 20.dp),
+            ) { data ->
+                Surface(
+                    shape = CircleShape,
+                    color = p.sheetSurface,
+                    border = BorderStroke(
+                        width = 0.75.dp,
+                        brush = Brush.verticalGradient(listOf(p.glassBorderTop, p.glassBorderBottom)),
+                    ),
+                    shadowElevation = 10.dp,
+                ) {
+                    MixedText(
+                        text = data.visuals.message,
+                        style = NikonsnapType.caption,
+                        color = p.ink,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                     )
                 }
+            }
+
+            LiquidGlassTabBar(
+                items = Tab.entries.map { tab ->
+                    FloatingTabItem(
+                        label = tab.label,
+                        icon = tab.icon,
+                        hasBadgeDot = tab == Tab.Transfers && hasActiveTransfers,
+                    )
+                },
+                selectedIndex = currentTab.ordinal,
+                onSelect = { idx -> currentTab = Tab.entries[idx] },
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
+
+            // Full-screen darkroom loupe layered above dock & status bar
+            previewData?.let { (items, initialIdx) ->
+                PhotoPreviewOverlay(
+                    session = viewModel.session,
+                    items = items,
+                    initialIndex = initialIdx,
+                    downloadedHandles = downloadedHandles,
+                    selectedHandles = gallerySelection,
+                    onToggleSelect = { handle ->
+                        val next = if (handle in gallerySelection) gallerySelection - handle else gallerySelection + handle
+                        gallerySelection = next
+                        if (next.isNotEmpty()) gallerySelectionMode = true
+                    },
+                    onDownload = { obj ->
+                        pendingDownloadItems = listOf(obj)
+                    },
+                    onDismiss = { previewData = null },
+                )
+            }
+
+            pendingDownloadItems?.let { itemsToDownload ->
+                val folderObjects = remember(uiState.objects, uiState.transferQueueObjects) {
+                    (uiState.objects + uiState.transferQueueObjects).distinctBy { it.handle }
+                }
+                DownloadOptionsSheet(
+                    selectedItems = itemsToDownload,
+                    folderObjects = folderObjects,
+                    onConfirm = { requests ->
+                        requests.forEach { (obj, preset) ->
+                            viewModel.download(obj, preset)
+                        }
+                        pendingDownloadItems = null
+                        previewData = null
+                        gallerySelection = emptySet()
+                        gallerySelectionMode = false
+                        currentTab = Tab.Transfers
+                    },
+                    onDismiss = { pendingDownloadItems = null },
+                )
             }
         }
     }
