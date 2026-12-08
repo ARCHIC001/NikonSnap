@@ -95,12 +95,12 @@ import dev.nikonsnap.ui.theme.NikonsnapColors
 import dev.nikonsnap.ui.theme.NikonsnapType
 import java.util.Locale
 
-private enum class MediaFilter(val label: String) {
-    ALL("全部"), PHOTO("照片"), VIDEO("视频");
+enum class GalleryMediaTab(val label: String) {
+    PHOTO("照片"),
+    VIDEO("视频");
 
     fun matches(obj: CameraObject): Boolean = when (this) {
-        ALL -> true
-        PHOTO -> obj.isImage
+        PHOTO -> !obj.isVideo
         VIDEO -> obj.isVideo
     }
 }
@@ -111,16 +111,11 @@ private enum class SortMode(val label: String, val grouped: Boolean) {
     NAME("文件名", false);
 }
 
-enum class GalleryBrowseMode(val label: String) {
-    FOLDERS("存储卡"),
-    TRANSFER_LIST("机内标记"),
-}
-
 /**
- * Liquid Glass photo library:
- * spacious editorial header, gliding Liquid Glass segmented bar, luminous storage
- * slot cards with glowing capacity bars, refined edge-to-edge contact sheet tiles,
- * and frosted glass Filter/Sort bottom sheet. Zero raw opcodes in UI copy.
+ * Liquid Glass gallery:
+ * strictly separated Photo and Video tabs at top level, optional camera-marked filter
+ * inside the Filter & Sort sheet, luminous storage slot cards, contact sheet grid,
+ * and independent preview/download triggers per media type.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -152,33 +147,35 @@ fun GalleryScreen(
 ) {
     val p = NikonsnapColors
     val haptics = rememberCameraHaptics()
-    var browseMode by remember { mutableStateOf(GalleryBrowseMode.FOLDERS) }
+    var mediaTab by remember { mutableStateOf(GalleryMediaTab.PHOTO) }
+    var onlyCameraMarked by remember { mutableStateOf(false) }
     var showFilterSheet by remember { mutableStateOf(false) }
 
-    val activeObjects = if (browseMode == GalleryBrowseMode.FOLDERS) objects else transferQueueObjects
-    val activeFolders = if (browseMode == GalleryBrowseMode.FOLDERS) folders else emptyList()
-    val activeLoading = if (browseMode == GalleryBrowseMode.FOLDERS) loading else transferQueueLoading
+    val activeObjects = if (onlyCameraMarked) transferQueueObjects else objects
+    val activeFolders = if (onlyCameraMarked) emptyList() else folders
+    val activeLoading = if (onlyCameraMarked) transferQueueLoading else loading
 
-    LaunchedEffect(browseMode, connected) {
-        if (connected && browseMode == GalleryBrowseMode.TRANSFER_LIST) {
+    LaunchedEffect(onlyCameraMarked, connected) {
+        if (connected && onlyCameraMarked) {
             onLoadTransferList()
         }
     }
 
-    var mediaFilter by remember(folderPath, browseMode) { mutableStateOf(MediaFilter.ALL) }
-    var formatFilter by remember(folderPath, browseMode, mediaFilter) { mutableStateOf<String?>(null) }
-    var sortMode by remember(folderPath, browseMode) { mutableStateOf(SortMode.TIME_DESC) }
+    var formatFilter by remember(folderPath, mediaTab, onlyCameraMarked) { mutableStateOf<String?>(null) }
+    var sortMode by remember(folderPath, mediaTab, onlyCameraMarked) { mutableStateOf(SortMode.TIME_DESC) }
 
-    val availableFormats = remember(activeObjects, mediaFilter) {
-        activeObjects.filter { mediaFilter.matches(it) }
-            .map { it.formatBadgeLabel }
+    val tabObjects = remember(activeObjects, mediaTab) {
+        activeObjects.filter { mediaTab.matches(it) }
+    }
+
+    val availableFormats = remember(tabObjects) {
+        tabObjects.map { it.formatBadgeLabel }
             .distinct()
             .sorted()
     }
 
-    val visibleObjects = remember(activeObjects, mediaFilter, formatFilter, sortMode) {
-        val list = activeObjects.filter { mediaFilter.matches(it) }
-            .filter { formatFilter == null || it.formatBadgeLabel == formatFilter }
+    val visibleObjects = remember(tabObjects, formatFilter, sortMode) {
+        val list = tabObjects.filter { formatFilter == null || it.formatBadgeLabel == formatFilter }
         when (sortMode) {
             SortMode.TIME_DESC -> list.sortedByDescending { it.captureDate }
             SortMode.TIME_ASC -> list.sortedBy { it.captureDate }
@@ -200,7 +197,7 @@ fun GalleryScreen(
     }
 
     val inSelection = selectionMode || selection.isNotEmpty()
-    val hasActiveFilter = mediaFilter != MediaFilter.ALL || formatFilter != null || sortMode != SortMode.TIME_DESC
+    val hasActiveFilter = onlyCameraMarked || formatFilter != null || sortMode != SortMode.TIME_DESC
 
     BackHandler(enabled = inSelection && !previewOpen) {
         onSelectionChange(emptySet(), false)
@@ -215,7 +212,7 @@ fun GalleryScreen(
                     .padding(horizontal = 20.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (browseMode == GalleryBrowseMode.FOLDERS && folderPath.isNotEmpty()) {
+                if (!onlyCameraMarked && folderPath.isNotEmpty()) {
                     LiquidGlassIconButton(
                         icon = Icons.AutoMirrored.Rounded.ArrowBack,
                         contentDescription = "返回上一级",
@@ -226,7 +223,7 @@ fun GalleryScreen(
                 }
 
                 Column(modifier = Modifier.weight(1f)) {
-                    if (browseMode == GalleryBrowseMode.FOLDERS && folderPath.isNotEmpty()) {
+                    if (!onlyCameraMarked && folderPath.isNotEmpty()) {
                         Row(
                             modifier = Modifier.horizontalScroll(rememberScrollState()),
                             verticalAlignment = Alignment.CenterVertically,
@@ -251,12 +248,12 @@ fun GalleryScreen(
                         }
                     } else {
                         val subtitle = buildString {
-                            if (browseMode == GalleryBrowseMode.TRANSFER_LIST) {
-                                append("机内标记待传列表")
+                            if (onlyCameraMarked) {
+                                append("机内标记待传 · ${mediaTab.label}")
                             } else if (storages.isNotEmpty()) {
                                 append("已识别 ${storages.size} 张存储卡")
                             } else {
-                                append("相机照片库")
+                                append("相机相册")
                             }
                             if (visibleObjects.isNotEmpty()) {
                                 append(" · ${visibleObjects.size} 项")
@@ -270,7 +267,7 @@ fun GalleryScreen(
                         )
                     }
 
-                    val title = if (browseMode == GalleryBrowseMode.FOLDERS && folderPath.isNotEmpty()) {
+                    val title = if (!onlyCameraMarked && folderPath.isNotEmpty()) {
                         folderPath.last().name
                     } else {
                         "相册"
@@ -304,23 +301,25 @@ fun GalleryScreen(
                         icon = Icons.Rounded.Refresh,
                         contentDescription = "刷新",
                         onClick = {
-                            if (browseMode == GalleryBrowseMode.FOLDERS) onRefresh() else onLoadTransferList()
+                            if (onlyCameraMarked) onLoadTransferList() else onRefresh()
                         },
                         size = 40.dp,
                     )
                 }
             }
 
-            // Gliding Liquid Glass Segmented Control (no raw opcodes!)
+            // Gliding Liquid Glass Photo / Video Top-Level Tab Separation
             if (connected) {
+                val photoCount = activeObjects.count { !it.isVideo }
+                val videoCount = activeObjects.count { it.isVideo }
                 LiquidGlassSegmentedControl(
                     items = listOf(
-                        GalleryBrowseMode.FOLDERS.label to storages.takeIf { it.isNotEmpty() }?.let { "${it.size}" },
-                        GalleryBrowseMode.TRANSFER_LIST.label to transferQueueObjects.takeIf { it.isNotEmpty() }?.let { "${it.size}" },
+                        GalleryMediaTab.PHOTO.label to photoCount.takeIf { it > 0 }?.toString(),
+                        GalleryMediaTab.VIDEO.label to videoCount.takeIf { it > 0 }?.toString(),
                     ),
-                    selectedIndex = browseMode.ordinal,
+                    selectedIndex = mediaTab.ordinal,
                     onSelect = { idx ->
-                        browseMode = GalleryBrowseMode.entries[idx]
+                        mediaTab = GalleryMediaTab.entries[idx]
                         onSelectionChange(emptySet(), false)
                     },
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
@@ -342,7 +341,7 @@ fun GalleryScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     val activeDesc = buildList {
-                        if (mediaFilter != MediaFilter.ALL) add(mediaFilter.label)
+                        if (onlyCameraMarked) add("仅看机内标记")
                         formatFilter?.let { add(it) }
                         if (sortMode != SortMode.TIME_DESC) add(sortMode.label)
                     }.joinToString(" · ")
@@ -359,7 +358,7 @@ fun GalleryScreen(
                         modifier = Modifier
                             .clip(CircleShape)
                             .clickable {
-                                mediaFilter = MediaFilter.ALL
+                                onlyCameraMarked = false
                                 formatFilter = null
                                 sortMode = SortMode.TIME_DESC
                             }
@@ -369,7 +368,7 @@ fun GalleryScreen(
             }
 
             // AccessDenied banner for bodies restricting direct folder browsing
-            if (browseMode == GalleryBrowseMode.FOLDERS && accessDeniedHint) {
+            if (!onlyCameraMarked && accessDeniedHint) {
                 Spacer(Modifier.height(8.dp))
                 LiquidGlassCard(
                     modifier = Modifier.padding(horizontal = 20.dp),
@@ -381,15 +380,15 @@ fun GalleryScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         MixedText(
-                            text = "相机限制直接读取目录，可在机内选择「发送至智能设备」后切到「机内标记」。",
+                            text = "相机限制直接读取目录，可在机内选择「发送至智能设备」后打开筛选中的「仅看机内标记」。",
                             style = NikonsnapType.caption,
                             color = p.inkSecondary,
                             modifier = Modifier.weight(1f),
                         )
                         LiquidGlassSecondaryButton(
-                            text = "切至标记",
+                            text = "仅看标记",
                             compact = true,
-                            onClick = { browseMode = GalleryBrowseMode.TRANSFER_LIST },
+                            onClick = { onlyCameraMarked = true },
                         )
                     }
                 }
@@ -402,7 +401,7 @@ fun GalleryScreen(
                 Box(Modifier.fillMaxSize().padding(bottom = 100.dp), contentAlignment = Alignment.Center) {
                     Text("正在读取存储卡内容…", style = NikonsnapType.body, color = p.inkSecondary)
                 }
-            } else if (browseMode == GalleryBrowseMode.TRANSFER_LIST && transferQueueError != null) {
+            } else if (onlyCameraMarked && transferQueueError != null) {
                 Box(
                     Modifier
                         .fillMaxSize()
@@ -434,15 +433,15 @@ fun GalleryScreen(
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             LiquidGlassPillBadge(
-                                text = if (!connected) "等待连接相机" else "暂无内容",
+                                text = if (!connected) "等待连接相机" else "暂无${mediaTab.label}",
                             )
                             Spacer(Modifier.height(10.dp))
                             MixedText(
                                 text = when {
                                     !connected -> "先前往「连接」页面配对你的尼康相机，即可高速浏览全卡照片与视频"
-                                    browseMode == GalleryBrowseMode.TRANSFER_LIST ->
-                                        "机内标记列表为空，在相机回放菜单中选定照片并点击刷新即可"
-                                    else -> "当前目录或筛选条件下没有可显示的媒体文件"
+                                    onlyCameraMarked ->
+                                        "机内标记列表中暂无${mediaTab.label}，在相机回放菜单选定后点击刷新即可"
+                                    else -> "当前目录或筛选条件下没有可显示的${mediaTab.label}"
                                 },
                                 style = NikonsnapType.caption,
                                 color = p.inkSecondary,
@@ -464,7 +463,7 @@ fun GalleryScreen(
                     verticalArrangement = Arrangement.spacedBy(3.dp),
                     modifier = Modifier.fillMaxSize(),
                 ) {
-                    if (browseMode == GalleryBrowseMode.FOLDERS) {
+                    if (!onlyCameraMarked) {
                         if (folderPath.isEmpty() && storages.isNotEmpty() && activeFolders.isNotEmpty()) {
                             val byStorage = activeFolders.groupBy { it.storageId }
                             storages.forEachIndexed { index, storage ->
@@ -594,7 +593,11 @@ fun GalleryScreen(
                     }
                     Spacer(Modifier.width(4.dp))
                     LuminousGradientButton(
-                        text = "下载 (${selection.size})",
+                        text = if (mediaTab == GalleryMediaTab.PHOTO) {
+                            "下载照片 (${selection.size})"
+                        } else {
+                            "下载视频 (${selection.size})"
+                        },
                         enabled = selection.isNotEmpty(),
                         icon = Icons.Rounded.Download,
                         warm = true,
@@ -627,27 +630,35 @@ fun GalleryScreen(
                 Text("筛选与排序", style = NikonsnapType.sectionTitle, color = p.ink)
                 Spacer(Modifier.height(14.dp))
 
-                Text("媒体类型", style = NikonsnapType.caption, color = p.inkSecondary)
+                Text("来源范围", style = NikonsnapType.caption, color = p.inkSecondary)
                 Spacer(Modifier.height(8.dp))
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    MediaFilter.entries.forEach { m ->
-                        GlassFilterPill(
-                            label = m.label,
-                            selected = mediaFilter == m,
-                            onClick = {
-                                mediaFilter = m
-                                formatFilter = null
-                            },
-                        )
-                    }
+                    GlassFilterPill(
+                        label = "当前目录",
+                        selected = !onlyCameraMarked,
+                        onClick = {
+                            onlyCameraMarked = false
+                            formatFilter = null
+                            onSelectionChange(emptySet(), false)
+                        },
+                    )
+                    GlassFilterPill(
+                        label = "仅看机内标记",
+                        selected = onlyCameraMarked,
+                        onClick = {
+                            onlyCameraMarked = true
+                            formatFilter = null
+                            onSelectionChange(emptySet(), false)
+                        },
+                    )
                 }
 
                 if (availableFormats.isNotEmpty()) {
                     Spacer(Modifier.height(16.dp))
-                    Text("文件格式", style = NikonsnapType.caption, color = p.inkSecondary)
+                    Text("${mediaTab.label}格式", style = NikonsnapType.caption, color = p.inkSecondary)
                     Spacer(Modifier.height(8.dp))
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -694,7 +705,7 @@ fun GalleryScreen(
                         text = "重置",
                         enabled = hasActiveFilter,
                         onClick = {
-                            mediaFilter = MediaFilter.ALL
+                            onlyCameraMarked = false
                             formatFilter = null
                             sortMode = SortMode.TIME_DESC
                         },

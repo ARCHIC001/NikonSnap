@@ -72,6 +72,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -310,7 +311,7 @@ fun LuminousGradientButton(
                 haptics.shutterRelease()
                 onClick()
             }
-            .padding(horizontal = 20.dp, vertical = 13.dp),
+            .padding(horizontal = 16.dp, vertical = 13.dp),
         contentAlignment = Alignment.Center,
     ) {
         Row(
@@ -324,13 +325,14 @@ fun LuminousGradientButton(
                     tint = textCol,
                     modifier = Modifier.size(18.dp),
                 )
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(7.dp))
             }
             MixedText(
                 text = text,
                 style = NikonsnapType.ctaLabel,
                 color = textCol,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
@@ -420,6 +422,7 @@ fun LiquidGlassSecondaryButton(
                 color = fg,
                 style = if (compact) NikonsnapType.caption else NikonsnapType.ctaLabel,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }

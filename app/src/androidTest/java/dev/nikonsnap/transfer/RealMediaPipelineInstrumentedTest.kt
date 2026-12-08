@@ -129,7 +129,8 @@ class RealMediaPipelineInstrumentedTest {
     fun builtinAndCustom33xPhantomLuts_loadImportPersistAndDelete() = runBlocking {
         val repo = LutRepository(context)
         val builtIns = LutRepository.BUILTIN_PRESETS
-        assertEquals(5, builtIns.size)
+        assertEquals(10, builtIns.size)
+        assertEquals("709", builtIns.first().shortTag)
         for (preset in builtIns) {
             val t0 = System.currentTimeMillis()
             val lut = repo.loadCubeLut(preset.id)
@@ -179,9 +180,14 @@ class RealMediaPipelineInstrumentedTest {
 
         val repo = LutRepository(context)
         val builtInTargets = listOf(
-            LutRepository.BUILTIN_NIKON_NLOG to "preview_nikon_nlog.jpg",
+            LutRepository.BUILTIN_NIKON_NLOG to "preview_nikon_709.jpg",
             "builtin_red_filmbias" to "preview_red_filmbias.jpg",
             "builtin_red_achromic" to "preview_red_achromic.jpg",
+            "builtin_ns_neutral" to "preview_ns_neutral.jpg",
+            "builtin_ns_admiralty" to "preview_ns_admiralty.jpg",
+            "builtin_ns_causeway" to "preview_ns_causeway.jpg",
+            "builtin_ns_diamond" to "preview_ns_diamond.jpg",
+            "builtin_ns_monkok" to "preview_ns_monkok.jpg",
         )
         for ((lutId, outName) in builtInTargets) {
             val lut = repo.loadCubeLut(lutId)!!

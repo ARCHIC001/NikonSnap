@@ -73,7 +73,6 @@ fun AppRoot(viewModel: MainViewModel, onRequestPermissions: () -> Unit = {}) {
     var pendingPhotoDownloadItems by remember { mutableStateOf<List<CameraObject>?>(null) }
     var pendingVideoDownloadItems by remember { mutableStateOf<List<CameraObject>?>(null) }
     var pendingVideoInitialLutId by remember { mutableStateOf("") }
-    var followUpVideos by remember { mutableStateOf<List<CameraObject>>(emptyList()) }
     val anyPreviewOpen = photoPreviewData != null || videoPreviewData != null
     val snackbar = remember { SnackbarHostState() }
 
@@ -193,14 +192,11 @@ fun AppRoot(viewModel: MainViewModel, onRequestPermissions: () -> Unit = {}) {
                                     }
                                 },
                                 onDownloadSelected = { selected ->
-                                    val (videos, photos) = selected.partition { it.isVideo }
-                                    if (photos.isNotEmpty()) {
-                                        followUpVideos = videos
-                                        pendingPhotoDownloadItems = photos
-                                    } else if (videos.isNotEmpty()) {
-                                        followUpVideos = emptyList()
+                                    if (selected.firstOrNull()?.isVideo == true) {
                                         pendingVideoInitialLutId = uiState.defaultVideoLutId
-                                        pendingVideoDownloadItems = videos
+                                        pendingVideoDownloadItems = selected.filter { it.isVideo }
+                                    } else if (selected.isNotEmpty()) {
+                                        pendingPhotoDownloadItems = selected.filter { !it.isVideo }
                                     }
                                 },
                                 onRefresh = viewModel::refreshObjects,
@@ -325,7 +321,6 @@ fun AppRoot(viewModel: MainViewModel, onRequestPermissions: () -> Unit = {}) {
                         if (next.isNotEmpty()) gallerySelectionMode = true
                     },
                     onDownload = { obj ->
-                        followUpVideos = emptyList()
                         pendingPhotoDownloadItems = listOf(obj)
                     },
                     onDismiss = { photoPreviewData = null },
@@ -365,7 +360,6 @@ fun AppRoot(viewModel: MainViewModel, onRequestPermissions: () -> Unit = {}) {
                         currentTab = Tab.Transfers
                     },
                     onOpenDownloadSheet = { obj, currentLutId ->
-                        followUpVideos = emptyList()
                         pendingVideoInitialLutId = currentLutId
                         pendingVideoDownloadItems = listOf(obj)
                     },
@@ -383,27 +377,17 @@ fun AppRoot(viewModel: MainViewModel, onRequestPermissions: () -> Unit = {}) {
                     folderObjects = folderObjects,
                     effectiveJpgHdrMode = uiState.effectiveJpgHdrMode,
                     defaultHifExportMode = HdrExportMode.sanitizeForHif(uiState.defaultHifExportMode),
-                    followUpVideoCount = followUpVideos.size,
                     onConfirm = { requests ->
                         requests.forEach { req ->
                             viewModel.download(req.item, req.jpegPreset, req.hdrMode)
                         }
                         pendingPhotoDownloadItems = null
                         photoPreviewData = null
-                        if (followUpVideos.isNotEmpty()) {
-                            pendingVideoInitialLutId = uiState.defaultVideoLutId
-                            pendingVideoDownloadItems = followUpVideos
-                            followUpVideos = emptyList()
-                        } else {
-                            gallerySelection = emptySet()
-                            gallerySelectionMode = false
-                            currentTab = Tab.Transfers
-                        }
+                        gallerySelection = emptySet()
+                        gallerySelectionMode = false
+                        currentTab = Tab.Transfers
                     },
-                    onDismiss = {
-                        pendingPhotoDownloadItems = null
-                        followUpVideos = emptyList()
-                    },
+                    onDismiss = { pendingPhotoDownloadItems = null },
                 )
             }
 

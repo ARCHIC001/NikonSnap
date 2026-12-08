@@ -15,20 +15,27 @@ import java.io.File
 import java.io.InputStream
 import java.util.UUID
 
+enum class LutCategory(val label: String) {
+    OFFICIAL("尼康 / RED 官方"),
+    ORIGINAL("NikonSnap 自研"),
+    CUSTOM("自定义 .cube"),
+}
+
 data class LutPreset(
     val id: String,
     val name: String,
     val shortTag: String,
     val subtitle: String,
     val isBuiltIn: Boolean,
+    val category: LutCategory = LutCategory.CUSTOM,
     val assetPath: String = "",
     val customFileName: String = "",
     val gridSize: Int = CubeLut.STANDARD_SIZE,
 )
 
 /**
- * Manages the 5 official bundled Nikon/RED N-Log 3D LUTs plus user-imported custom
- * `.cube` files persisted in app-private storage as fast binary `.nlut` tables.
+ * Manages the 10 bundled 3D LUTs (5 official Nikon/RED + 5 NikonSnap originals)
+ * plus user-imported custom `.cube` files persisted in app-private storage as `.nlut` tables.
  */
 class LutRepository(private val appContext: Context) {
 
@@ -102,6 +109,7 @@ class LutRepository(private val appContext: Context) {
                         shortTag = shortTag,
                         subtitle = "自定义 · ${lut.size}×${lut.size}×${lut.size}",
                         isBuiltIn = false,
+                        category = LutCategory.CUSTOM,
                         customFileName = binName,
                         gridSize = lut.size,
                     )
@@ -160,6 +168,7 @@ class LutRepository(private val appContext: Context) {
                                 shortTag = o.optString("shortTag", deriveShortTag(o.getString("name"))),
                                 subtitle = o.optString("subtitle", "自定义 3D LUT"),
                                 isBuiltIn = false,
+                                category = LutCategory.CUSTOM,
                                 customFileName = fileName,
                                 gridSize = o.optInt("gridSize", CubeLut.STANDARD_SIZE),
                             )
@@ -199,10 +208,11 @@ class LutRepository(private val appContext: Context) {
         val BUILTIN_PRESETS: List<LutPreset> = listOf(
             LutPreset(
                 id = BUILTIN_NIKON_NLOG,
-                name = "Nikon N-Log → Rec.709",
-                shortTag = "N-Log",
-                subtitle = "尼康官方标准还原",
+                name = "Nikon Rec.709",
+                shortTag = "709",
+                subtitle = "尼康官方 Rec.709 标准还原",
                 isBuiltIn = true,
+                category = LutCategory.OFFICIAL,
                 assetPath = "luts/nikon_nlog_709.nlut",
             ),
             LutPreset(
@@ -211,6 +221,7 @@ class LutRepository(private val appContext: Context) {
                 shortTag = "FilmBias",
                 subtitle = "RED 电影胶片还原",
                 isBuiltIn = true,
+                category = LutCategory.OFFICIAL,
                 assetPath = "luts/red_filmbias.nlut",
             ),
             LutPreset(
@@ -219,6 +230,7 @@ class LutRepository(private val appContext: Context) {
                 shortTag = "Offset",
                 subtitle = "RED 暖调胶片风格",
                 isBuiltIn = true,
+                category = LutCategory.OFFICIAL,
                 assetPath = "luts/red_filmbias_offset.nlut",
             ),
             LutPreset(
@@ -227,6 +239,7 @@ class LutRepository(private val appContext: Context) {
                 shortTag = "Bleach",
                 subtitle = "RED 银留高反差风格",
                 isBuiltIn = true,
+                category = LutCategory.OFFICIAL,
                 assetPath = "luts/red_bleachbypass.nlut",
             ),
             LutPreset(
@@ -235,7 +248,53 @@ class LutRepository(private val appContext: Context) {
                 shortTag = "Achromic",
                 subtitle = "RED 高质感黑白电影",
                 isBuiltIn = true,
+                category = LutCategory.OFFICIAL,
                 assetPath = "luts/red_achromic.nlut",
+            ),
+            LutPreset(
+                id = "builtin_ns_neutral",
+                name = "NikonSnap Neutral",
+                shortTag = "Neutral",
+                subtitle = "自研自然通透还原",
+                isBuiltIn = true,
+                category = LutCategory.ORIGINAL,
+                assetPath = "luts/ns_neutral.nlut",
+            ),
+            LutPreset(
+                id = "builtin_ns_admiralty",
+                name = "NikonSnap Admiralty",
+                shortTag = "Admiralty",
+                subtitle = "自研港风胶片 · Admiralty",
+                isBuiltIn = true,
+                category = LutCategory.ORIGINAL,
+                assetPath = "luts/ns_admiralty.nlut",
+            ),
+            LutPreset(
+                id = "builtin_ns_causeway",
+                name = "NikonSnap Causeway",
+                shortTag = "Causeway",
+                subtitle = "自研港风胶片 · Causeway",
+                isBuiltIn = true,
+                category = LutCategory.ORIGINAL,
+                assetPath = "luts/ns_causeway.nlut",
+            ),
+            LutPreset(
+                id = "builtin_ns_diamond",
+                name = "NikonSnap Diamond",
+                shortTag = "Diamond",
+                subtitle = "自研港风胶片 · Diamond",
+                isBuiltIn = true,
+                category = LutCategory.ORIGINAL,
+                assetPath = "luts/ns_diamond.nlut",
+            ),
+            LutPreset(
+                id = "builtin_ns_monkok",
+                name = "NikonSnap Monkok",
+                shortTag = "Monkok",
+                subtitle = "自研港风胶片 · Monkok",
+                isBuiltIn = true,
+                category = LutCategory.ORIGINAL,
+                assetPath = "luts/ns_monkok.nlut",
             ),
         )
 

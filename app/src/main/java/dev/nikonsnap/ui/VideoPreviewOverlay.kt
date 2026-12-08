@@ -521,7 +521,7 @@ fun VideoPreviewOverlay(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 14.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             val quickLabel = if (activeLutPreset != null) {
@@ -540,13 +540,13 @@ fun VideoPreviewOverlay(
                                         selectedLutId,
                                     )
                                 },
-                                modifier = Modifier.weight(1.4f),
+                                modifier = Modifier.weight(1.62f),
                             )
                             LiquidGlassSecondaryButton(
                                 text = "更多规格",
                                 icon = Icons.Rounded.Tune,
                                 onClick = { onOpenDownloadSheet(currentObj, selectedLutId) },
-                                modifier = Modifier.weight(0.85f),
+                                modifier = Modifier.weight(0.88f),
                             )
                         }
                     }

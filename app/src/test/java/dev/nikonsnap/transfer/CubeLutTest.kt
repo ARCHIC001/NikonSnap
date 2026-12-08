@@ -1,5 +1,7 @@
 package dev.nikonsnap.transfer
 
+import dev.nikonsnap.data.LutCategory
+import dev.nikonsnap.data.LutRepository
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -89,29 +91,28 @@ class CubeLutTest {
     }
 
     @Test
-    fun `bundled official Nikon and RED nlut assets load cleanly`() {
-        val candidates = listOf(
-            File("src/main/assets/luts"),
-            File("app/src/main/assets/luts"),
+    fun `bundled official and NikonSnap self-developed nlut assets load cleanly`() {
+        val assetsRoot = listOf(
+            File("src/main/assets"),
+            File("app/src/main/assets"),
         ).firstOrNull { it.isDirectory }
-            ?: error("Could not locate app/src/main/assets/luts")
+            ?: error("Could not locate app/src/main/assets")
 
-        val expectedFiles = listOf(
-            "nikon_nlog_709.nlut",
-            "red_filmbias.nlut",
-            "red_filmbias_offset.nlut",
-            "red_bleachbypass.nlut",
-            "red_achromic.nlut",
-        )
-        for (name in expectedFiles) {
-            val f = File(candidates, name)
+        val builtIns = LutRepository.BUILTIN_PRESETS
+        assertEquals(10, builtIns.size)
+        assertEquals("709", builtIns.first().shortTag)
+        assertEquals(5, builtIns.count { it.category == LutCategory.OFFICIAL })
+        assertEquals(5, builtIns.count { it.category == LutCategory.ORIGINAL })
+
+        for (preset in builtIns) {
+            val f = File(assetsRoot, preset.assetPath)
             assertTrue("Missing asset ${f.absolutePath}", f.exists())
-            val lut = f.inputStream().use { CubeLut.readBinary(it, title = name) }
+            val lut = f.inputStream().use { CubeLut.readBinary(it, title = preset.name) }
             assertEquals(33, lut.size)
             val mid = FloatArray(3)
             lut.sampleTrilinear(0.4f, 0.4f, 0.4f, mid)
             assertTrue(mid.all { it in 0f..1f })
-            if (name == "red_achromic.nlut") {
+            if (preset.id == "builtin_red_achromic") {
                 lut.sampleTrilinear(0.75f, 0.25f, 0.1f, mid)
                 assertEquals(mid[0], mid[1], 0.005f)
                 assertEquals(mid[1], mid[2], 0.005f)
@@ -120,9 +121,10 @@ class CubeLutTest {
     }
 
     @Test
-    fun `parses local host official and 33x Phantom cube LUTs when present`() {
+    fun `parses local host official, self-developed, and 33x Phantom cube LUTs when present`() {
         val dirs = listOf(
             File("/Users/archicyan/Documents/nikon/NIKONLUT"),
+            File("/Users/archicyan/Documents/nikon/自研 lut"),
             File("/Users/archicyan/Downloads/Nikon Z8 Z9 Phantom Arri LUTs G1/Nikon Z8 Z9 Phantom Arri LUTs G1 33x"),
         )
         for (dir in dirs) {
@@ -148,8 +150,8 @@ class CubeLutTest {
             VideoExportOptions.outputDisplayName("DSC_1635.MOV", 0, null),
         )
         assertEquals(
-            "DSC_1635_1080p_N-Log.mp4",
-            VideoExportOptions.outputDisplayName("DSC_1635.MOV", 1080, "N-Log"),
+            "DSC_1635_1080p_709.mp4",
+            VideoExportOptions.outputDisplayName("DSC_1635.MOV", 1080, "709"),
         )
         assertEquals(
             "DSC_1635_1080p.mp4",

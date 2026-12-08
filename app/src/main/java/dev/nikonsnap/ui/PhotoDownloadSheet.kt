@@ -64,7 +64,6 @@ fun PhotoDownloadSheet(
     folderObjects: List<CameraObject>,
     effectiveJpgHdrMode: HdrExportMode = HdrExportMode.NONE,
     defaultHifExportMode: HdrExportMode = HdrExportMode.HIF_TO_ULTRA_HDR,
-    followUpVideoCount: Int = 0,
     onConfirm: (List<DownloadRequest>) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -415,13 +414,8 @@ fun PhotoDownloadSheet(
                 }
 
                 Spacer(Modifier.height(18.dp))
-                val ctaText = if (followUpVideoCount > 0) {
-                    "确定照片 (${filteredItems.size} 张) · 下一步设置 $followUpVideoCount 个视频"
-                } else {
-                    "开始下载 (${filteredItems.size} 张照片)"
-                }
                 LuminousGradientButton(
-                    text = ctaText,
+                    text = "开始下载 (${filteredItems.size} 张照片)",
                     enabled = filteredItems.isNotEmpty(),
                     icon = Icons.Rounded.Download,
                     warm = true,

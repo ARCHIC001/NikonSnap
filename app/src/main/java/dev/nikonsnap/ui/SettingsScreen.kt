@@ -314,30 +314,19 @@ fun SettingsScreen(
             }
             Spacer(Modifier.height(6.dp))
             MixedText(
-                text = "内置 5 款尼康与 RED 官方 N-Log 还原 LUT，并支持导入任意 33×/65× 第三方 .cube",
+                text = "内置 5 款尼康与 RED 官方 LUT 及 5 款 NikonSnap 自研 LUT，支持导入任意 33×/65× .cube",
                 style = NikonsnapType.caption,
                 color = p.inkSecondary,
             )
             Spacer(Modifier.height(12.dp))
             Text("默认视频预览 LUT", style = NikonsnapType.caption, color = p.inkSecondary)
             Spacer(Modifier.height(8.dp))
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                GlassFilterPill(
-                    label = "原片无 LUT",
-                    selected = defaultVideoLutId.isEmpty(),
-                    onClick = { onDefaultVideoLutChange("") },
-                )
-                lutPresets.forEach { preset ->
-                    GlassFilterPill(
-                        label = preset.shortTag,
-                        selected = defaultVideoLutId == preset.id,
-                        onClick = { onDefaultVideoLutChange(preset.id) },
-                    )
-                }
-            }
+            GroupedLutSelector(
+                lutPresets = lutPresets,
+                selectedLutId = defaultVideoLutId,
+                onSelectLutId = onDefaultVideoLutChange,
+                includeNoLutOption = true,
+            )
 
             val customLuts = remember(lutPresets) { lutPresets.filter { !it.isBuiltIn } }
             if (customLuts.isNotEmpty()) {

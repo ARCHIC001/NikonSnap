@@ -20,10 +20,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -36,6 +38,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.nikonsnap.camera.CameraObject
+import dev.nikonsnap.data.LutCategory
 import dev.nikonsnap.data.LutPreset
 import dev.nikonsnap.transfer.DownloadRequest
 import dev.nikonsnap.transfer.HdrExportMode
@@ -44,6 +47,7 @@ import dev.nikonsnap.transfer.VideoExportOptions
 import dev.nikonsnap.ui.components.GlassDivider
 import dev.nikonsnap.ui.components.GlassFilterPill
 import dev.nikonsnap.ui.components.LiquidGlassPillBadge
+import dev.nikonsnap.ui.components.LiquidGlassSecondaryButton
 import dev.nikonsnap.ui.components.LuminousGradientButton
 import dev.nikonsnap.ui.components.rememberCameraHaptics
 import dev.nikonsnap.ui.theme.MixedText
@@ -92,8 +96,11 @@ fun VideoDownloadSheet(
         }
     }
 
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetState = sheetState,
         containerColor = p.sheetSurface,
         contentColor = p.ink,
         shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp),
@@ -157,45 +164,45 @@ fun VideoDownloadSheet(
                     )
                     Spacer(Modifier.height(14.dp))
 
-                    Text("选择还原 LUT", style = NikonsnapType.caption, color = p.inkSecondary)
-                    Spacer(Modifier.height(8.dp))
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    val effectiveLut = activeLut ?: lutPresets.firstOrNull()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        lutPresets.forEach { preset ->
-                            GlassFilterPill(
-                                label = preset.shortTag,
-                                selected = activeLutId == preset.id,
-                                onClick = {
-                                    haptics.dialDetent()
-                                    activeLutId = preset.id
-                                },
-                            )
-                        }
-                        GlassFilterPill(
-                            label = "+ 导入 .cube",
-                            selected = false,
+                        Text("选择还原 LUT", style = NikonsnapType.caption, color = p.inkSecondary)
+                        LiquidGlassSecondaryButton(
+                            text = "导入 .cube",
+                            icon = Icons.Rounded.Add,
+                            compact = true,
                             onClick = {
                                 haptics.mechanicalToggle()
                                 cubePickerLauncher.launch(arrayOf("*/*"))
                             },
                         )
                     }
-                    if (activeLut != null) {
-                        Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(8.dp))
+                    GroupedLutSelector(
+                        lutPresets = lutPresets,
+                        selectedLutId = effectiveLut?.id.orEmpty(),
+                        onSelectLutId = { id ->
+                            haptics.dialDetent()
+                            activeLutId = id
+                        },
+                    )
+                    if (effectiveLut != null) {
+                        Spacer(Modifier.height(8.dp))
                         MixedText(
-                            text = "${activeLut.name} · ${activeLut.subtitle}",
+                            text = "${effectiveLut.name} · ${effectiveLut.subtitle}",
                             style = NikonsnapType.caption,
                             color = p.inkSecondary,
                         )
                     }
 
-                    Spacer(Modifier.height(16.dp))
+                    Spacer(Modifier.height(14.dp))
                     GlassDivider()
                     Spacer(Modifier.height(14.dp))
 
-                    val effectiveLut = activeLut ?: lutPresets.firstOrNull()
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         if (effectiveLut != null) {
                             val (dstW, dstH) = if (videoObj.width > 0 && videoObj.height > 0) {
@@ -329,33 +336,32 @@ fun VideoDownloadSheet(
 
                     if (batchMode == VideoBatchMode.FHD_WITH_LUT) {
                         Spacer(Modifier.height(14.dp))
-                        Text("还原 LUT", style = NikonsnapType.caption, color = p.inkSecondary)
-                        Spacer(Modifier.height(8.dp))
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        val chosenLut = activeLut ?: lutPresets.firstOrNull()
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            lutPresets.forEach { preset ->
-                                val selected = activeLutId == preset.id ||
-                                    (activeLutId.isEmpty() && preset == lutPresets.firstOrNull())
-                                GlassFilterPill(
-                                    label = preset.shortTag,
-                                    selected = selected,
-                                    onClick = {
-                                        haptics.dialDetent()
-                                        activeLutId = preset.id
-                                    },
-                                )
-                            }
-                            GlassFilterPill(
-                                label = "+ 导入 .cube",
-                                selected = false,
+                            Text("还原 LUT", style = NikonsnapType.caption, color = p.inkSecondary)
+                            LiquidGlassSecondaryButton(
+                                text = "导入 .cube",
+                                icon = Icons.Rounded.Add,
+                                compact = true,
                                 onClick = {
                                     haptics.mechanicalToggle()
                                     cubePickerLauncher.launch(arrayOf("*/*"))
                                 },
                             )
                         }
+                        Spacer(Modifier.height(8.dp))
+                        GroupedLutSelector(
+                            lutPresets = lutPresets,
+                            selectedLutId = chosenLut?.id.orEmpty(),
+                            onSelectLutId = { id ->
+                                haptics.dialDetent()
+                                activeLutId = id
+                            },
+                        )
                     }
                 }
 
@@ -460,5 +466,57 @@ private fun VideoOptionRow(
             warm = warm || selected,
             cameraAccent = true,
         )
+    }
+}
+
+/**
+ * Grouped LUT pill selector rendering Official, NikonSnap Self-Developed,
+ * and imported Custom `.cube` presets cleanly across Settings and Video sheets.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun GroupedLutSelector(
+    lutPresets: List<LutPreset>,
+    selectedLutId: String,
+    onSelectLutId: (String) -> Unit,
+    includeNoLutOption: Boolean = false,
+) {
+    val p = NikonsnapColors
+    val grouped = remember(lutPresets) {
+        LutCategory.entries.mapNotNull { cat ->
+            val items = lutPresets.filter { it.category == cat }
+            if (items.isEmpty()) null else cat to items
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (includeNoLutOption) {
+            GlassFilterPill(
+                label = "原片无 LUT",
+                selected = selectedLutId.isEmpty(),
+                onClick = { onSelectLutId("") },
+            )
+        }
+        grouped.forEach { (category, presets) ->
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text(
+                    text = category.label,
+                    style = NikonsnapType.caption,
+                    color = p.inkTertiary,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    presets.forEach { preset ->
+                        GlassFilterPill(
+                            label = preset.shortTag,
+                            selected = selectedLutId == preset.id,
+                            onClick = { onSelectLutId(preset.id) },
+                        )
+                    }
+                }
+            }
+        }
     }
 }
