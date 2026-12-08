@@ -21,6 +21,7 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -76,8 +77,11 @@ fun PhotoDownloadSheet(
     val haptics = rememberCameraHaptics()
     val ultraHdrSupported = remember { UltraHdrConverter.isUltraHdrSupported() }
 
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetState = sheetState,
         containerColor = p.sheetSurface,
         contentColor = p.ink,
         shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp),
@@ -110,13 +114,7 @@ fun PhotoDownloadSheet(
                         cameraAccent = true,
                     )
                 }
-                Spacer(Modifier.height(6.dp))
-                MixedText(
-                    text = "点按下方任意规格立即开始传输并保存至系统相册",
-                    style = NikonsnapType.caption,
-                    color = p.inkSecondary,
-                )
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(14.dp))
 
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (jpgObj != null) {
@@ -127,7 +125,7 @@ fun PhotoDownloadSheet(
                             subtitle = listOfNotNull(
                                 origDim,
                                 formatBytes(jpgObj.size),
-                                if (jpgHdr) "保留完整像素 · HDR 增强" else "保留完整像素",
+                                if (jpgHdr) "Ultra HDR" else null,
                             ).joinToString(" · "),
                             badge = if (jpgHdr) "原图·HDR" else "原图",
                             warm = true,
@@ -155,6 +153,7 @@ fun PhotoDownloadSheet(
                                     subtitle = listOfNotNull(
                                         targetDim,
                                         preset.detail,
+                                        if (jpgHdr) "Ultra HDR" else null,
                                     ).joinToString(" · "),
                                     badge = if (jpgHdr) "${preset.shortBadge}·HDR" else preset.shortBadge,
                                     warm = false,
@@ -179,7 +178,7 @@ fun PhotoDownloadSheet(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text("HIF (10-bit HLG) 转码分辨率", style = NikonsnapType.caption, color = p.inkSecondary)
+                            Text("分辨率", style = NikonsnapType.caption, color = p.inkSecondary)
                             LiquidGlassPillBadge(hifPreset.shortBadge, cameraAccent = true)
                         }
                         FlowRow(
@@ -208,10 +207,10 @@ fun PhotoDownloadSheet(
 
                         if (ultraHdrSupported) {
                             PhotoOptionRow(
-                                title = "Ultra HDR JPG（推荐 · 手机真 HDR）",
+                                title = "Ultra HDR JPG",
                                 subtitle = listOfNotNull(
                                     hifDim,
-                                    "10-bit HLG 物理高光转安卓原生 HDR",
+                                    "10-bit HLG → Ultra HDR",
                                 ).joinToString(" · "),
                                 badge = "HIF→HDR",
                                 warm = true,
@@ -224,10 +223,10 @@ fun PhotoDownloadSheet(
                         }
 
                         PhotoOptionRow(
-                            title = "标准 JPG（HLG 校色 · 防发灰）",
+                            title = "标准 JPG",
                             subtitle = listOfNotNull(
                                 hifDim,
-                                "BT.2408 色调映射 · 兼容微信与旧机型",
+                                "8-bit SDR · sRGB",
                             ).joinToString(" · "),
                             badge = "HIF→JPG",
                             warm = !ultraHdrSupported,
@@ -240,11 +239,11 @@ fun PhotoDownloadSheet(
 
                         val origHifDim = formatDimensionTag(hifObj.width, hifObj.height)
                         PhotoOptionRow(
-                            title = "原始 10-bit HEIF（.heic 后缀）",
+                            title = "HEIC 原档 (.heic)",
                             subtitle = listOfNotNull(
                                 origHifDim,
                                 formatBytes(hifObj.size),
-                                "转为 .heic 提升手机相册与修图识别",
+                                "10-bit HLG",
                             ).joinToString(" · "),
                             badge = "HEIC",
                             selected = defaultHifExportMode == HdrExportMode.HIF_ARCHIVE_HEIC,
@@ -255,11 +254,11 @@ fun PhotoDownloadSheet(
                         )
 
                         PhotoOptionRow(
-                            title = "原始 10-bit HEIF（.HIF 原档）",
+                            title = "HIF 原档 (.HIF)",
                             subtitle = listOfNotNull(
                                 origHifDim,
                                 formatBytes(hifObj.size),
-                                "原样保留尼康 .HIF 供电脑后期",
+                                "10-bit HLG",
                             ).joinToString(" · "),
                             badge = "HIF",
                             selected = defaultHifExportMode == HdrExportMode.HIF_ARCHIVE_HIF,
@@ -273,11 +272,10 @@ fun PhotoDownloadSheet(
                     if (rawObj != null) {
                         val ext = rawObj.extension.ifEmpty { "RAW" }
                         PhotoOptionRow(
-                            title = "RAW 原始文件 ($ext)",
+                            title = "RAW ($ext)",
                             subtitle = listOfNotNull(
                                 formatDimensionTag(rawObj.width, rawObj.height),
                                 formatBytes(rawObj.size),
-                                "无损原始数据",
                             ).joinToString(" · "),
                             badge = ext,
                             warm = jpgObj == null && hifObj == null,
@@ -390,8 +388,11 @@ fun PhotoDownloadSheet(
                         JpegExportPreset.entries.forEach { preset ->
                             val isSelected = selectedPreset == preset
                             PhotoOptionRow(
-                                title = if (preset == JpegExportPreset.ORIGINAL) "原分辨率" else "${preset.targetMegapixels} MP 精选",
-                                subtitle = preset.detail,
+                                title = if (preset == JpegExportPreset.ORIGINAL) "原分辨率" else "${preset.targetMegapixels} MP",
+                                subtitle = listOfNotNull(
+                                    preset.detail,
+                                    if (effectiveJpgHdrMode.isUltraHdrOutput) "Ultra HDR" else null,
+                                ).joinToString(" · "),
                                 badge = preset.shortBadge,
                                 warm = isSelected,
                                 selected = isSelected,
@@ -407,7 +408,7 @@ fun PhotoDownloadSheet(
                 if (hasRaw) {
                     Spacer(Modifier.height(10.dp))
                     MixedText(
-                        text = "RAW (.NEF) 将保持原始无损格式下载",
+                        text = "RAW 保持原档",
                         style = NikonsnapType.caption,
                         color = p.inkSecondary,
                     )

@@ -21,9 +21,9 @@ enum class JpegExportPreset(
     val detail: String,
     val jpegQuality: Int,
 ) {
-    ORIGINAL(0, "原分辨率 JPG", "原图", "保留原始像素与完整画质", 100),
-    MP_12(12, "12 MP 精选 JPG", "12MP", "高清均衡 · 适合修图与高清分享", 94),
-    MP_5(5, "5 MP 轻量 JPG", "5MP", "轻量化体积 · 适合社交平台极速分享", 92),
+    ORIGINAL(0, "原分辨率 JPG", "原图", "原始像素", 100),
+    MP_12(12, "12 MP JPG", "12MP", "JPG Q94", 94),
+    MP_5(5, "5 MP JPG", "5MP", "JPG Q92", 92),
     ;
 
     companion object {

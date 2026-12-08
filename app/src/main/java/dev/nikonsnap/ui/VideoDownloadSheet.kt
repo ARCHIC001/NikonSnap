@@ -55,9 +55,9 @@ import dev.nikonsnap.ui.theme.NikonsnapColors
 import dev.nikonsnap.ui.theme.NikonsnapType
 
 private enum class VideoBatchMode(val label: String, val detail: String) {
-    FHD_WITH_LUT("1080p · 还原 LUT", "保持原帧率 · Rec.709 MP4 直出分享"),
-    FHD_ORIGINAL_COLOR("1080p · 保持原色", "保持原帧率 · 仅压缩体积不套 LUT"),
-    ORIGINAL("视频原片", "原分辨率与编码下载"),
+    FHD_WITH_LUT("1080p · LUT", "1080p · 原帧率 · MP4"),
+    FHD_ORIGINAL_COLOR("1080p · 无 LUT", "1080p · 原帧率 · MP4"),
+    ORIGINAL("原片", "原始分辨率与编码"),
 }
 
 /**
@@ -123,21 +123,14 @@ fun VideoDownloadSheet(
                     Text("视频下载规格", style = NikonsnapType.sectionTitle, color = p.ink)
                     LiquidGlassPillBadge(videoObj.filename, cameraAccent = true)
                 }
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(14.dp))
 
                 if (videoObj.isRawVideo) {
-                    MixedText(
-                        text = "RAW 视频保持机内无损原始码流保存",
-                        style = NikonsnapType.caption,
-                        color = p.inkSecondary,
-                    )
-                    Spacer(Modifier.height(16.dp))
                     VideoOptionRow(
-                        title = if (videoObj.isNraw) "N-RAW 原始视频 (NEV)" else "RED RAW 原始视频 (R3D)",
+                        title = if (videoObj.isNraw) "N-RAW (NEV)" else "RED RAW (R3D)",
                         subtitle = listOfNotNull(
                             formatDimensionTag(videoObj.width, videoObj.height),
                             formatBytes(videoObj.size),
-                            "原样保留供桌面剪辑软件后期",
                         ).joinToString(" · "),
                         badge = videoObj.formatBadgeLabel,
                         warm = true,
@@ -157,20 +150,13 @@ fun VideoDownloadSheet(
                         },
                     )
                 } else {
-                    MixedText(
-                        text = "1080p 转码将严格保留拍摄原帧率，支持叠加 3D LUT 直接还原灰片",
-                        style = NikonsnapType.caption,
-                        color = p.inkSecondary,
-                    )
-                    Spacer(Modifier.height(14.dp))
-
                     val effectiveLut = activeLut ?: lutPresets.firstOrNull()
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("选择还原 LUT", style = NikonsnapType.caption, color = p.inkSecondary)
+                        Text("还原 LUT", style = NikonsnapType.caption, color = p.inkSecondary)
                         LiquidGlassSecondaryButton(
                             text = "导入 .cube",
                             icon = Icons.Rounded.Add,
@@ -190,33 +176,26 @@ fun VideoDownloadSheet(
                             activeLutId = id
                         },
                     )
-                    if (effectiveLut != null) {
-                        Spacer(Modifier.height(8.dp))
-                        MixedText(
-                            text = "${effectiveLut.name} · ${effectiveLut.subtitle}",
-                            style = NikonsnapType.caption,
-                            color = p.inkSecondary,
-                        )
-                    }
 
                     Spacer(Modifier.height(14.dp))
                     GlassDivider()
                     Spacer(Modifier.height(14.dp))
 
+                    val (dstW, dstH) = if (videoObj.width > 0 && videoObj.height > 0) {
+                        VideoExportOptions.computeScaledDimensions(
+                            videoObj.width.toInt(),
+                            videoObj.height.toInt(),
+                            VideoExportOptions.TARGET_1080P,
+                        )
+                    } else {
+                        1920 to 1080
+                    }
+
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         if (effectiveLut != null) {
-                            val (dstW, dstH) = if (videoObj.width > 0 && videoObj.height > 0) {
-                                VideoExportOptions.computeScaledDimensions(
-                                    videoObj.width.toInt(),
-                                    videoObj.height.toInt(),
-                                    VideoExportOptions.TARGET_1080P,
-                                )
-                            } else {
-                                1920 to 1080
-                            }
                             VideoOptionRow(
-                                title = "1080p · 还原 LUT（${effectiveLut.shortTag}）",
-                                subtitle = "${dstW}×${dstH} · 保持原帧率 · Rec.709 MP4 直出",
+                                title = "1080p · ${effectiveLut.shortTag}",
+                                subtitle = "${dstW}×${dstH} · 原帧率 · MP4",
                                 badge = "1080p·LUT",
                                 warm = true,
                                 selected = activeLut != null,
@@ -238,8 +217,8 @@ fun VideoDownloadSheet(
                         }
 
                         VideoOptionRow(
-                            title = "1080p · 保持原色（无 LUT）",
-                            subtitle = "保持原帧率与原始 Log 色彩 · 输出轻量 MP4",
+                            title = "1080p · 无 LUT",
+                            subtitle = "${dstW}×${dstH} · 原帧率 · MP4",
                             badge = "1080p",
                             onClick = {
                                 haptics.shutterRelease()
@@ -258,11 +237,10 @@ fun VideoDownloadSheet(
                         )
 
                         VideoOptionRow(
-                            title = "视频原片 (${videoObj.formatBadgeLabel})",
+                            title = "原片 (${videoObj.formatBadgeLabel})",
                             subtitle = listOfNotNull(
                                 formatDimensionTag(videoObj.width, videoObj.height),
                                 formatBytes(videoObj.size),
-                                "原样保存至 Movies/Nikonsnap",
                             ).joinToString(" · "),
                             badge = "原片",
                             onClick = {
@@ -368,7 +346,7 @@ fun VideoDownloadSheet(
                 if (rawVideos.isNotEmpty()) {
                     Spacer(Modifier.height(10.dp))
                     MixedText(
-                        text = "N-RAW / R3D 视频将自动保持原始无损码流下载",
+                        text = "N-RAW / R3D 保持原档",
                         style = NikonsnapType.caption,
                         color = p.inkSecondary,
                     )
