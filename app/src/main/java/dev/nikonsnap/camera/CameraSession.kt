@@ -30,6 +30,7 @@ import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Owns the PTP/IP session with the camera: connect → handshake → object
@@ -100,6 +101,8 @@ class CameraSession(
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<ThumbKey, ByteArray>?): Boolean =
             size > 256
     }
+
+    private val orientationCache = ConcurrentHashMap<Long, Int>()
 
     val isConnected: Boolean get() = client?.isConnected == true
 
@@ -332,7 +335,7 @@ class CameraSession(
                 }
                 index = end
                 _folders.value = subFolders.sortedBy { it.name }
-                _objects.value = photos.sortedByDescending { it.handle }
+                _objects.value = photos.toList()
             }
             if (deniedCount > 0 && photos.isEmpty() && subFolders.isEmpty()) {
                 _accessDeniedHint.value = true
@@ -486,6 +489,7 @@ class CameraSession(
             }
             if (largeBytes != null && largeBytes.isNotEmpty()) {
                 runCatching { FileOutputStream(cacheFile).use { it.write(largeBytes) } }
+                pruneThumbCacheIfNeeded()
                 synchronized(thumbMemoryCache) { thumbMemoryCache[key] = largeBytes }
                 return largeBytes
             }
@@ -499,8 +503,87 @@ class CameraSession(
         } ?: return null
         if (bytes.isEmpty()) return null
         runCatching { FileOutputStream(cacheFile).use { it.write(bytes) } }
+        pruneThumbCacheIfNeeded()
         synchronized(thumbMemoryCache) { thumbMemoryCache[key] = bytes }
         return bytes
+    }
+
+    /**
+     * Reads and caches the full media file's EXIF / HEIF / MOV orientation (`1..8`)
+     * using only a lightweight 16 KiB header read via `GetPartialObject`.
+     */
+    suspend fun orientation(handle: Long): Int {
+        orientationCache[handle]?.let { return it }
+        val orientFile = File(cachedThumbCacheDir, "$handle.orient")
+        if (orientFile.exists()) {
+            val cached = runCatching { orientFile.readText().trim().toIntOrNull() }.getOrNull()
+            if (cached != null && cached in 1..8) {
+                orientationCache[handle] = cached
+                return cached
+            }
+        }
+        val c = client ?: return 1
+        if (!_capabilities.value.supportsPartialObject) return 1
+
+        val knownSize = _objects.value.firstOrNull { it.handle == handle }?.size
+            ?: _transferQueueObjects.value.firstOrNull { it.handle == handle }?.size
+        val headLen = if (knownSize != null && knownSize > 0L) minOf(HEADER_PEEK_BYTES, knownSize) else HEADER_PEEK_BYTES
+        val parsed = runCatching {
+            val baos = ByteArrayOutputStream(headLen.toInt())
+            c.getPartialObject(handle, 0L, headLen, baos)
+            val headBytes = baos.toByteArray()
+            var orient = MediaOrientationParser.parseOrientation(headBytes)
+            // Support mdat-before-moov MP4/MOV portrait videos by checking trailing moov box when needed
+            if (orient == 1 &&
+                headBytes.size >= 12 &&
+                headBytes[4] == 'f'.code.toByte() &&
+                headBytes[5] == 't'.code.toByte() &&
+                headBytes[6] == 'y'.code.toByte() &&
+                headBytes[7] == 'p'.code.toByte() &&
+                knownSize != null &&
+                knownSize > 65536L &&
+                MediaOrientationParser.parseTrailingMoovOrientation(headBytes) == 1
+            ) {
+                val tailLen = minOf(65536L, knownSize)
+                val tailOffset = knownSize - tailLen
+                val tailBuf = ByteArrayOutputStream(tailLen.toInt())
+                c.getPartialObject(handle, tailOffset, tailLen, tailBuf)
+                val tailOrient = MediaOrientationParser.parseTrailingMoovOrientation(tailBuf.toByteArray())
+                if (tailOrient in 2..8) orient = tailOrient
+            }
+            orient
+        }.getOrDefault(1).coerceIn(1, 8)
+
+        orientationCache[handle] = parsed
+        runCatching { orientFile.writeText(parsed.toString()) }
+        return parsed
+    }
+
+    /**
+     * Fetches thumbnail bytes paired with fallback EXIF orientation when the camera's
+     * embedded thumbnail strips EXIF orientation metadata.
+     */
+    suspend fun thumbnailWithOrientation(handle: Long, large: Boolean = false): Pair<ByteArray, Int>? {
+        val bytes = thumbnail(handle, large) ?: return null
+        if (MediaOrientationParser.hasExplicitJpegOrientationTag(bytes)) {
+            return bytes to 1
+        }
+        val orient = orientation(handle)
+        return bytes to orient
+    }
+
+    private fun pruneThumbCacheIfNeeded() {
+        val files = cachedThumbCacheDir.listFiles() ?: return
+        var total = files.sumOf { it.length() }
+        if (total <= MAX_THUMB_CACHE_BYTES) return
+        val evictionCandidates = files
+            .filter { !it.name.endsWith(".orient") }
+            .sortedWith(compareBy<File> { !it.name.endsWith(".l.jpg") }.thenBy { it.lastModified() })
+        for (f in evictionCandidates) {
+            if (total <= MAX_THUMB_CACHE_TARGET_BYTES) break
+            val len = f.length()
+            if (f.delete()) total -= len
+        }
     }
 
     fun invalidateThumb(handle: Long) {
@@ -508,20 +591,26 @@ class CameraSession(
             thumbMemoryCache.remove(ThumbKey(handle, false))
             thumbMemoryCache.remove(ThumbKey(handle, true))
         }
+        orientationCache.remove(handle)
     }
 
     suspend fun clearThumbCache(): Int = withContext(Dispatchers.IO) {
         synchronized(thumbMemoryCache) { thumbMemoryCache.clear() }
-        val files = cachedThumbCacheDir.listFiles() ?: return@withContext 0
+        orientationCache.clear()
         var count = 0
-        for (f in files) {
+        cachedThumbCacheDir.listFiles()?.forEach { f ->
+            if (f.delete()) count++
+        }
+        dev.nikonsnap.transfer.TransferEngine.historyThumbsDir(appContext).listFiles()?.forEach { f ->
             if (f.delete()) count++
         }
         count
     }
 
     suspend fun thumbCacheBytes(): Long = withContext(Dispatchers.IO) {
-        cachedThumbCacheDir.listFiles()?.sumOf { it.length() } ?: 0L
+        val thumbBytes = cachedThumbCacheDir.listFiles()?.sumOf { it.length() } ?: 0L
+        val historyBytes = dev.nikonsnap.transfer.TransferEngine.historyThumbsDir(appContext).listFiles()?.sumOf { it.length() } ?: 0L
+        thumbBytes + historyBytes
     }
 
     fun disconnect() {
@@ -565,5 +654,8 @@ class CameraSession(
     companion object {
         private const val TAG = "Nikonsnap"
         private const val BATCH_SIZE = 15
+        private const val HEADER_PEEK_BYTES = 16_384L
+        private const val MAX_THUMB_CACHE_BYTES = 24L * 1024 * 1024
+        private const val MAX_THUMB_CACHE_TARGET_BYTES = 16L * 1024 * 1024
     }
 }

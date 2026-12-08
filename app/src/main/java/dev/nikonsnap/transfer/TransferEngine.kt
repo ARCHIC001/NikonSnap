@@ -2,11 +2,14 @@ package dev.nikonsnap.transfer
 
 import android.content.ContentValues
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.Log
+import android.util.Size
 import dev.nikonsnap.camera.CameraObject
 import dev.nikonsnap.camera.CameraSession
 import dev.nikonsnap.camera.SessionState
@@ -42,6 +45,8 @@ data class TransferStats(
     val bytesPerSec: Double,
     val etaSeconds: Long?,
     val queueRemainingBytes: Long,
+    val batchDoneBytes: Long = 0L,
+    val batchTotalBytes: Long = 0L,
     val processingLabel: String? = null,
     val processingProgress: Int? = null,
 )
@@ -76,6 +81,9 @@ class TransferEngine(
 
     @Volatile
     var organizeByModelAndDate: Boolean = false
+
+    @Volatile
+    private var batchCompletedBytes: Long = 0L
 
     private val gmnetEngine by lazy { GmnetGainmapEngine(appContext) }
 
@@ -202,8 +210,9 @@ class TransferEngine(
         cancelledJobIds.add(jobId)
         pausedByUserIds.remove(jobId)
         dao.delete(jobId)
-        if (job != null) {
-            withContext(Dispatchers.IO) {
+        withContext(Dispatchers.IO) {
+            historyThumbFile(appContext, jobId).delete()
+            if (job != null) {
                 deleteStagingFilesFor(job)
             }
         }
@@ -212,6 +221,7 @@ class TransferEngine(
     suspend fun clearCompleted() {
         withContext(Dispatchers.IO) {
             dao.clearCompleted()
+            historyThumbsDir(appContext).listFiles()?.forEach { it.delete() }
         }
     }
 
@@ -222,6 +232,7 @@ class TransferEngine(
 
     private suspend fun workerLoop() {
         if (!running.compareAndSet(true, false)) return
+        batchCompletedBytes = 0L
         try {
             while (true) {
                 val next = dao.byStatus(TransferJob.STATUS_QUEUED).firstOrNull()
@@ -239,6 +250,7 @@ class TransferEngine(
                 process(next)
             }
         } finally {
+            batchCompletedBytes = 0L
             _stats.value = null
             _busy.value = false
             _activeHandle.value = null
@@ -439,6 +451,12 @@ class TransferEngine(
                 }.ifEmpty { "视频转码" }
                 val outFile = File(stageDir, "${stageStem}_out.mp4")
                 val queuedOthers = computeQueuedOthersBytes(job.id)
+                val (procDone, procTotal) = computeBatchProgress(
+                    batchCompletedBytes = batchCompletedBytes,
+                    currentFileBytes = offset,
+                    currentFileTotalBytes = offset,
+                    queuedOthersBytes = queuedOthers,
+                )
                 _stats.value = TransferStats(
                     activeJobId = job.id,
                     handle = job.handle,
@@ -446,6 +464,8 @@ class TransferEngine(
                     bytesPerSec = 0.0,
                     etaSeconds = null,
                     queueRemainingBytes = queuedOthers,
+                    batchDoneBytes = procDone,
+                    batchTotalBytes = procTotal,
                     processingLabel = procLabel,
                     processingProgress = 0,
                 )
@@ -464,6 +484,8 @@ class TransferEngine(
                             bytesPerSec = 0.0,
                             etaSeconds = null,
                             queueRemainingBytes = queuedOthers,
+                            batchDoneBytes = procDone,
+                            batchTotalBytes = procTotal,
                             processingLabel = procLabel,
                             processingProgress = pct,
                         )
@@ -529,6 +551,10 @@ class TransferEngine(
             }
 
             val finalTotal = if (job.totalBytes > 0L) job.totalBytes else offset
+            withContext(Dispatchers.IO) {
+                createCompactHistoryThumb(job.id, savedUri, job.handle)
+            }
+            batchCompletedBytes += finalTotal
             dao.update(
                 job.copy(
                     status = TransferJob.STATUS_DONE,
@@ -557,8 +583,6 @@ class TransferEngine(
                 Log.e(TAG, "transfer failed for ${job.filename}: $msg", e)
                 dao.updateFailure(job.id, TransferJob.STATUS_FAILED, offset, msg)
             }
-        } finally {
-            _stats.value = null
         }
     }
 
@@ -574,6 +598,12 @@ class TransferEngine(
     private fun publishLiveStats(job: TransferJob, currentFileBytes: Long, queuedOthers: Long) {
         val currentRemaining = (job.totalBytes - currentFileBytes).coerceAtLeast(0L)
         val totalRemaining = currentRemaining + queuedOthers
+        val (batchDone, batchTotal) = computeBatchProgress(
+            batchCompletedBytes = batchCompletedBytes,
+            currentFileBytes = currentFileBytes,
+            currentFileTotalBytes = job.totalBytes,
+            queuedOthersBytes = queuedOthers,
+        )
         val speed = speedometer.bytesPerSecond()
         val eta = Speedometer.estimateEtaSeconds(speed, totalRemaining)
         _stats.value = TransferStats(
@@ -583,7 +613,32 @@ class TransferEngine(
             bytesPerSec = speed,
             etaSeconds = eta,
             queueRemainingBytes = totalRemaining,
+            batchDoneBytes = batchDone,
+            batchTotalBytes = batchTotal,
         )
+    }
+
+    private suspend fun createCompactHistoryThumb(jobId: Long, savedUri: Uri, handle: Long) {
+        val outFile = historyThumbFile(appContext, jobId)
+        val fromMediaStore = runCatching {
+            appContext.contentResolver.loadThumbnail(savedUri, Size(HISTORY_THUMB_MAX_PX, HISTORY_THUMB_MAX_PX), null)
+        }.getOrNull()
+        if (fromMediaStore != null) {
+            saveCompactJpegThumb(fromMediaStore, outFile, HISTORY_THUMB_MAX_PX, HISTORY_THUMB_QUALITY)
+            fromMediaStore.recycle()
+            return
+        }
+        val thumbPair = runCatching { session.thumbnailWithOrientation(handle, large = false) }.getOrNull() ?: return
+        val decoded = runCatching {
+            dev.nikonsnap.ui.decodeCameraBitmap(
+                bytes = thumbPair.first,
+                preferHdr = false,
+                fallbackExifOrientation = thumbPair.second,
+                maxDecodePx = HISTORY_THUMB_MAX_PX,
+            )
+        }.getOrNull() ?: return
+        saveCompactJpegThumb(decoded, outFile, HISTORY_THUMB_MAX_PX, HISTORY_THUMB_QUALITY)
+        decoded.recycle()
     }
 
     private suspend fun waitForReconnect() {
@@ -717,10 +772,62 @@ class TransferEngine(
     companion object {
         private const val TAG = "Nikonsnap"
         private const val PROGRESS_UPDATE_INTERVAL_MS = 250L
+        const val HISTORY_THUMB_MAX_PX = 144
+        private const val HISTORY_THUMB_QUALITY = 72
 
         // 4 MiB chunks: high Wi-Fi throughput while intra-chunk OutputStream
         // still updates live progress & speed every ~250 ms.
         const val CHUNK_SIZE = 4L * 1024 * 1024
+
+        fun historyThumbsDir(context: Context): File =
+            File(context.cacheDir, "history_thumbs").apply { mkdirs() }
+
+        fun historyThumbFile(context: Context, jobId: Long): File =
+            File(historyThumbsDir(context), "job_$jobId.jpg")
+
+        internal fun computeBatchProgress(
+            batchCompletedBytes: Long,
+            currentFileBytes: Long,
+            currentFileTotalBytes: Long,
+            queuedOthersBytes: Long,
+        ): Pair<Long, Long> {
+            val done = (batchCompletedBytes + currentFileBytes).coerceAtLeast(0L)
+            val currentRemaining = (currentFileTotalBytes - currentFileBytes).coerceAtLeast(0L)
+            val total = (done + currentRemaining + queuedOthersBytes.coerceAtLeast(0L)).coerceAtLeast(1L)
+            return done.coerceAtMost(total) to total
+        }
+
+        internal fun saveCompactJpegThumb(src: Bitmap, dest: File, maxEdge: Int = HISTORY_THUMB_MAX_PX, quality: Int = HISTORY_THUMB_QUALITY) {
+            val w = src.width
+            val h = src.height
+            if (w <= 0 || h <= 0) return
+            val maxSide = maxOf(w, h)
+            val scaled = if (maxSide > maxEdge) {
+                val ratio = maxEdge.toFloat() / maxSide.toFloat()
+                Bitmap.createScaledBitmap(
+                    src,
+                    (w * ratio).toInt().coerceAtLeast(1),
+                    (h * ratio).toInt().coerceAtLeast(1),
+                    true,
+                )
+            } else {
+                src
+            }
+            val tmp = File(dest.parentFile, "${dest.name}.tmp")
+            runCatching {
+                dest.parentFile?.mkdirs()
+                tmp.outputStream().use { out ->
+                    scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
+                }
+                if (!tmp.renameTo(dest)) {
+                    tmp.copyTo(dest, overwrite = true)
+                    tmp.delete()
+                }
+            }.onFailure { tmp.delete() }
+            if (scaled !== src) {
+                scaled.recycle()
+            }
+        }
 
         fun isNrawFile(format: Int, filename: String): Boolean {
             val ext = filename.substringAfterLast('.', "").uppercase()

@@ -436,6 +436,7 @@ fun LiquidGlassPillBadge(
     text: String,
     glowing: Boolean = false,
     warm: Boolean = false,
+    silver: Boolean = false,
     danger: Boolean = false,
     cameraAccent: Boolean = false,
     modifier: Modifier = Modifier,
@@ -443,18 +444,21 @@ fun LiquidGlassPillBadge(
     val p = NikonsnapColors
     val bgColor = when {
         danger -> p.danger.copy(alpha = 0.14f)
+        silver -> Color(0x24DCE3F0)
         glowing && warm -> p.goldStart.copy(alpha = 0.15f)
         glowing -> p.glassStrongFill
         else -> p.glassFillTop
     }
     val borderColor = when {
         danger -> p.danger.copy(alpha = 0.30f)
+        silver -> Color(0x6BD5DFEE)
         glowing && warm -> p.goldStart.copy(alpha = 0.32f)
         glowing -> p.glassBorderTop
         else -> p.hairline
     }
     val fg = when {
         danger -> p.danger
+        silver -> Color(0xFFE8EEF8)
         glowing && warm -> p.goldStart
         glowing -> p.ink
         else -> p.inkSecondary

@@ -5,7 +5,7 @@
 **专为尼康相机打造的轻量化极速无线传图、HDR 增强与 3D LUT 视频调色助手**
 
 [![Android](https://img.shields.io/badge/Android-13%2B-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/ARCHIC001/NikonSnap/releases)
-[![Release](https://img.shields.io/badge/Version-v1.2.1-E6B800?style=flat-square)](https://github.com/ARCHIC001/NikonSnap/releases)
+[![Release](https://img.shields.io/badge/Version-v1.2.2-E6B800?style=flat-square)](https://github.com/ARCHIC001/NikonSnap/releases)
 [![Nikon Z](https://img.shields.io/badge/Nikon-Z%20Series%20Ready-FFE600?style=flat-square)](https://github.com/ARCHIC001/NikonSnap)
 [![Features](https://img.shields.io/badge/Features-Ultra%20HDR%20%C2%B7%2010--bit%20HIF%20%C2%B7%2010%203D%20LUTs-555555?style=flat-square)](https://github.com/ARCHIC001/NikonSnap)
 [![Privacy](https://img.shields.io/badge/Privacy-100%25%20Local-444444?style=flat-square)](https://github.com/ARCHIC001/NikonSnap)
@@ -145,7 +145,7 @@
 ## 操作使用手册
 
 ### 一、下载与安装
-1. 前往 GitHub [Releases 页面](https://github.com/ARCHIC001/NikonSnap/releases) 下载最新安装包 **`NikonSnap-v1.2.1.apk`**（支持 **Android 13 及以上**系统的手机与平板）。
+1. 前往 GitHub [Releases 页面](https://github.com/ARCHIC001/NikonSnap/releases) 下载最新安装包 **`NikonSnap-v1.2.2.apk`**（支持 **Android 13 及以上**系统的手机与平板）。
 2. 在手机上允许安装未知来源应用后完成安装，首次打开请按提示授予相册存储或后台传输通知权限。
 
 ### 二、连接相机

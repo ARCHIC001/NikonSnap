@@ -173,6 +173,8 @@ fun AppRoot(viewModel: MainViewModel, onRequestPermissions: () -> Unit = {}) {
                                 selection = gallerySelection,
                                 selectionMode = gallerySelectionMode,
                                 previewOpen = anyPreviewOpen,
+                                filterState = uiState.galleryFilter,
+                                onFilterChange = viewModel::updateGalleryFilter,
                                 onSelectionChange = { nextSet, nextMode ->
                                     gallerySelection = nextSet
                                     gallerySelectionMode = nextMode
@@ -217,6 +219,7 @@ fun AppRoot(viewModel: MainViewModel, onRequestPermissions: () -> Unit = {}) {
                             onCancel = viewModel::cancelTransfer,
                             onClearHistory = viewModel::clearTransferHistory,
                             onOpenWifiSettings = viewModel::openWifiSettings,
+                            onOpenHistoryItem = viewModel::openInSystemGallery,
                         )
                         Tab.Settings -> SettingsScreen(
                             lastCameraName = uiState.lastName,

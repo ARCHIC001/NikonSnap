@@ -105,11 +105,18 @@ enum class GalleryMediaTab(val label: String) {
     }
 }
 
-private enum class SortMode(val label: String, val grouped: Boolean) {
-    TIME_DESC("时间降序", true),
+enum class GallerySortMode(val label: String, val grouped: Boolean) {
     TIME_ASC("时间升序", true),
+    TIME_DESC("时间降序", true),
     NAME("文件名", false);
 }
+
+data class GalleryFilterState(
+    val mediaTab: GalleryMediaTab = GalleryMediaTab.PHOTO,
+    val onlyCameraMarked: Boolean = false,
+    val formatFilter: String? = null,
+    val sortMode: GallerySortMode = GallerySortMode.TIME_ASC,
+)
 
 /**
  * Liquid Glass gallery:
@@ -136,6 +143,8 @@ fun GalleryScreen(
     selection: Set<Long>,
     selectionMode: Boolean,
     previewOpen: Boolean,
+    filterState: GalleryFilterState = GalleryFilterState(),
+    onFilterChange: ((GalleryFilterState) -> GalleryFilterState) -> Unit = {},
     onSelectionChange: (Set<Long>, Boolean) -> Unit,
     onOpenPreview: (List<CameraObject>, Int) -> Unit,
     onDownloadSelected: (List<CameraObject>) -> Unit,
@@ -147,8 +156,10 @@ fun GalleryScreen(
 ) {
     val p = NikonsnapColors
     val haptics = rememberCameraHaptics()
-    var mediaTab by remember { mutableStateOf(GalleryMediaTab.PHOTO) }
-    var onlyCameraMarked by remember { mutableStateOf(false) }
+    val mediaTab = filterState.mediaTab
+    val onlyCameraMarked = filterState.onlyCameraMarked
+    val formatFilter = filterState.formatFilter
+    val sortMode = filterState.sortMode
     var showFilterSheet by remember { mutableStateOf(false) }
 
     val activeObjects = if (onlyCameraMarked) transferQueueObjects else objects
@@ -160,9 +171,6 @@ fun GalleryScreen(
             onLoadTransferList()
         }
     }
-
-    var formatFilter by remember(folderPath, mediaTab, onlyCameraMarked) { mutableStateOf<String?>(null) }
-    var sortMode by remember(folderPath, mediaTab, onlyCameraMarked) { mutableStateOf(SortMode.TIME_DESC) }
 
     val tabObjects = remember(activeObjects, mediaTab) {
         activeObjects.filter { mediaTab.matches(it) }
@@ -177,9 +185,9 @@ fun GalleryScreen(
     val visibleObjects = remember(tabObjects, formatFilter, sortMode) {
         val list = tabObjects.filter { formatFilter == null || it.formatBadgeLabel == formatFilter }
         when (sortMode) {
-            SortMode.TIME_DESC -> list.sortedByDescending { it.captureDate }
-            SortMode.TIME_ASC -> list.sortedBy { it.captureDate }
-            SortMode.NAME -> list.sortedBy { it.filename }
+            GallerySortMode.TIME_ASC -> list.sortedWith(compareBy<CameraObject> { it.captureDate }.thenBy { it.handle })
+            GallerySortMode.TIME_DESC -> list.sortedWith(compareByDescending<CameraObject> { it.captureDate }.thenByDescending { it.handle })
+            GallerySortMode.NAME -> list.sortedBy { it.filename }
         }
     }
 
@@ -189,7 +197,7 @@ fun GalleryScreen(
             else visibleObjects.groupBy { extractDateGroupKey(it.captureDate) }
                 .toList()
                 .sortedBy { it.first }
-                .let { if (sortMode == SortMode.TIME_DESC) it.reversed() else it }
+                .let { if (sortMode == GallerySortMode.TIME_DESC) it.reversed() else it }
         }
 
     val orderedObjects = remember(visibleObjects, dateGroups) {
@@ -197,7 +205,7 @@ fun GalleryScreen(
     }
 
     val inSelection = selectionMode || selection.isNotEmpty()
-    val hasActiveFilter = onlyCameraMarked || formatFilter != null || sortMode != SortMode.TIME_DESC
+    val hasActiveFilter = onlyCameraMarked || formatFilter != null || sortMode != GallerySortMode.TIME_ASC
 
     BackHandler(enabled = inSelection && !previewOpen) {
         onSelectionChange(emptySet(), false)
@@ -319,7 +327,10 @@ fun GalleryScreen(
                     ),
                     selectedIndex = mediaTab.ordinal,
                     onSelect = { idx ->
-                        mediaTab = GalleryMediaTab.entries[idx]
+                        val nextTab = GalleryMediaTab.entries[idx]
+                        if (nextTab != mediaTab) {
+                            onFilterChange { it.copy(mediaTab = nextTab, formatFilter = null) }
+                        }
                         onSelectionChange(emptySet(), false)
                     },
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
@@ -343,7 +354,7 @@ fun GalleryScreen(
                     val activeDesc = buildList {
                         if (onlyCameraMarked) add("仅看机内标记")
                         formatFilter?.let { add(it) }
-                        if (sortMode != SortMode.TIME_DESC) add(sortMode.label)
+                        if (sortMode != GallerySortMode.TIME_ASC) add(sortMode.label)
                     }.joinToString(" · ")
                     MixedText(
                         text = "当前筛选 · $activeDesc",
@@ -358,9 +369,13 @@ fun GalleryScreen(
                         modifier = Modifier
                             .clip(CircleShape)
                             .clickable {
-                                onlyCameraMarked = false
-                                formatFilter = null
-                                sortMode = SortMode.TIME_DESC
+                                onFilterChange {
+                                    it.copy(
+                                        onlyCameraMarked = false,
+                                        formatFilter = null,
+                                        sortMode = GallerySortMode.TIME_ASC,
+                                    )
+                                }
                             }
                             .padding(horizontal = 6.dp),
                     )
@@ -388,7 +403,9 @@ fun GalleryScreen(
                         LiquidGlassSecondaryButton(
                             text = "仅看标记",
                             compact = true,
-                            onClick = { onlyCameraMarked = true },
+                            onClick = {
+                                onFilterChange { it.copy(onlyCameraMarked = true, formatFilter = null) }
+                            },
                         )
                     }
                 }
@@ -640,8 +657,7 @@ fun GalleryScreen(
                         label = "当前目录",
                         selected = !onlyCameraMarked,
                         onClick = {
-                            onlyCameraMarked = false
-                            formatFilter = null
+                            onFilterChange { it.copy(onlyCameraMarked = false, formatFilter = null) }
                             onSelectionChange(emptySet(), false)
                         },
                     )
@@ -649,8 +665,7 @@ fun GalleryScreen(
                         label = "仅看机内标记",
                         selected = onlyCameraMarked,
                         onClick = {
-                            onlyCameraMarked = true
-                            formatFilter = null
+                            onFilterChange { it.copy(onlyCameraMarked = true, formatFilter = null) }
                             onSelectionChange(emptySet(), false)
                         },
                     )
@@ -667,14 +682,18 @@ fun GalleryScreen(
                         GlassFilterPill(
                             label = "全部格式",
                             selected = formatFilter == null,
-                            onClick = { formatFilter = null },
+                            onClick = { onFilterChange { it.copy(formatFilter = null) } },
                         )
                         availableFormats.forEach { fmtLabel ->
                             GlassFilterPill(
                                 label = fmtLabel,
                                 selected = formatFilter == fmtLabel,
                                 tabular = true,
-                                onClick = { formatFilter = if (formatFilter == fmtLabel) null else fmtLabel },
+                                onClick = {
+                                    onFilterChange { cur ->
+                                        cur.copy(formatFilter = if (cur.formatFilter == fmtLabel) null else fmtLabel)
+                                    }
+                                },
                             )
                         }
                     }
@@ -687,11 +706,11 @@ fun GalleryScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    SortMode.entries.forEach { s ->
+                    GallerySortMode.entries.forEach { s ->
                         GlassFilterPill(
                             label = s.label,
                             selected = sortMode == s,
-                            onClick = { sortMode = s },
+                            onClick = { onFilterChange { it.copy(sortMode = s) } },
                         )
                     }
                 }
@@ -705,9 +724,13 @@ fun GalleryScreen(
                         text = "重置",
                         enabled = hasActiveFilter,
                         onClick = {
-                            onlyCameraMarked = false
-                            formatFilter = null
-                            sortMode = SortMode.TIME_DESC
+                            onFilterChange {
+                                it.copy(
+                                    onlyCameraMarked = false,
+                                    formatFilter = null,
+                                    sortMode = GallerySortMode.TIME_ASC,
+                                )
+                            }
                         },
                         modifier = Modifier.weight(0.8f),
                     )

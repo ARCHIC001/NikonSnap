@@ -103,6 +103,14 @@ fun PhotoDownloadSheet(
                 val hifObj = listOfNotNull(primary, companion).firstOrNull { it.isHeif }
                 val rawObj = listOfNotNull(primary, companion).firstOrNull { it.isRaw }
 
+                val headerBadge = if (companion != null) {
+                    val rawExt = rawObj?.extension?.ifEmpty { "RAW" }
+                    val photoExt = jpgObj?.extension?.ifEmpty { "JPG" } ?: hifObj?.extension?.ifEmpty { "HIF" }
+                    val pairLabel = listOfNotNull(rawExt, photoExt).joinToString("+")
+                    if (pairLabel.isNotEmpty()) "${primary.baseStem} · $pairLabel" else primary.baseStem
+                } else {
+                    primary.filename
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -110,7 +118,7 @@ fun PhotoDownloadSheet(
                 ) {
                     Text("照片下载规格", style = NikonsnapType.sectionTitle, color = p.ink)
                     LiquidGlassPillBadge(
-                        text = if (companion != null) "${primary.baseStem} · RAW+照片" else primary.filename,
+                        text = headerBadge,
                         cameraAccent = true,
                     )
                 }

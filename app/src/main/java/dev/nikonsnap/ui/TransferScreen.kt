@@ -4,6 +4,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -56,6 +57,7 @@ import dev.nikonsnap.ui.components.LiquidGlassPillBadge
 import dev.nikonsnap.ui.components.LiquidGlassSecondaryButton
 import dev.nikonsnap.ui.components.LiquidGlassSegmentedControl
 import dev.nikonsnap.ui.components.LuminousSpectrumVisualizer
+import dev.nikonsnap.ui.components.rememberCameraHaptics
 import dev.nikonsnap.ui.theme.MixedText
 import dev.nikonsnap.ui.theme.NikonsnapColors
 import dev.nikonsnap.ui.theme.NikonsnapType
@@ -80,6 +82,7 @@ fun TransferScreen(
     onCancel: (Long) -> Unit,
     onClearHistory: () -> Unit,
     onOpenWifiSettings: () -> Unit,
+    onOpenHistoryItem: (TransferJob) -> Unit = {},
 ) {
     val p = NikonsnapColors
     val active = transfers.filter { it.status != TransferJob.STATUS_DONE }
@@ -185,22 +188,16 @@ fun TransferScreen(
                     }
                 }
             } else {
-                val activeJob = active.firstOrNull { stats != null && it.id == stats.activeJobId }
                 val isDownloadingNow = active.any { it.status == TransferJob.STATUS_DOWNLOADING }
                 val isProcessingNow = active.any { it.status == TransferJob.STATUS_PROCESSING }
                 val isBusyNow = isDownloadingNow || isProcessingNow
-                val activeProgress = when {
-                    activeJob != null && activeJob.status == TransferJob.STATUS_PROCESSING &&
-                        stats?.processingProgress != null ->
+                val batchDone = stats?.batchDoneBytes ?: active.sumOf { it.transferredBytes }
+                val batchTotal = stats?.batchTotalBytes?.takeIf { it > 0L }
+                    ?: active.sumOf { it.totalBytes }.coerceAtLeast(1L)
+                val overallProgress = when {
+                    active.size == 1 && isProcessingNow && stats?.processingProgress != null ->
                         (stats.processingProgress / 100f).coerceIn(0f, 1f)
-                    activeJob != null && activeJob.totalBytes > 0L && stats != null ->
-                        (maxOf(activeJob.transferredBytes, stats.activeJobBytes).toFloat() / activeJob.totalBytes)
-                            .coerceIn(0f, 1f)
-                    else -> {
-                        val total = active.sumOf { it.totalBytes }.coerceAtLeast(1L)
-                        val done = active.sumOf { it.transferredBytes }.coerceAtLeast(0L)
-                        (done.toFloat() / total).coerceIn(0f, 1f)
-                    }
+                    else -> (batchDone.toFloat() / batchTotal.toFloat()).coerceIn(0f, 1f)
                 }
                 val smoothSpeed by animateFloatAsState(
                     targetValue = (stats?.bytesPerSec ?: 0.0).toFloat(),
@@ -247,7 +244,7 @@ fun TransferScreen(
                                     glowing = isBusyNow,
                                     warm = isBusyNow,
                                 )
-                                LiquidGlassPillBadge("${(activeProgress * 100).toInt()}%", cameraAccent = true)
+                                LiquidGlassPillBadge("${(overallProgress * 100).toInt()}%", cameraAccent = true)
                             }
 
                             Spacer(Modifier.height(14.dp))
@@ -280,7 +277,7 @@ fun TransferScreen(
                             }
 
                             Spacer(Modifier.height(14.dp))
-                            LuminousProgressBar(progress = activeProgress, warm = isBusyNow, height = 4.dp)
+                            LuminousProgressBar(progress = overallProgress, warm = isBusyNow, height = 4.dp)
                             Spacer(Modifier.height(4.dp))
                             CameraLcdScaleTicks()
                             Spacer(Modifier.height(14.dp))
@@ -292,7 +289,7 @@ fun TransferScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 GlassSubMetricColumn(
-                                    label = "剩余容量",
+                                    label = "剩余数据量",
                                     value = formatBytes(remainingBytes),
                                     modifier = Modifier.weight(1f),
                                 )
@@ -364,7 +361,11 @@ fun TransferScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     itemsIndexed(history, key = { _, it -> it.id }) { _, job ->
-                        HistoryGlassRow(session = session, job = job)
+                        HistoryGlassRow(
+                            session = session,
+                            job = job,
+                            onClick = { onOpenHistoryItem(job) },
+                        )
                     }
                 }
             }
@@ -462,6 +463,7 @@ private fun TransferGlassRow(
                 CameraThumbnail(
                     session = session,
                     handle = job.handle,
+                    maxDecodePx = TransferEngine.HISTORY_THUMB_MAX_PX,
                     modifier = Modifier.fillMaxSize(),
                 )
             }
@@ -481,7 +483,15 @@ private fun TransferGlassRow(
                         modifier = Modifier.weight(1f, fill = false),
                     )
                     transferJobTag(job)?.let { tag ->
-                        LiquidGlassPillBadge(tag, glowing = true, warm = tag == "HDR" || tag.contains("LUT"), cameraAccent = true)
+                        val isSilver = tag.contains("AI HDR")
+                        val isWarm = !isSilver && (tag == "HDR" || tag.contains("LUT") || tag == "HIF→HDR")
+                        LiquidGlassPillBadge(
+                            text = tag,
+                            glowing = true,
+                            warm = isWarm,
+                            silver = isSilver,
+                            cameraAccent = true,
+                        )
                     }
                 }
                 Spacer(Modifier.height(4.dp))
@@ -598,9 +608,17 @@ private fun TransferGlassRow(
 private fun HistoryGlassRow(
     session: CameraSession,
     job: TransferJob,
+    onClick: () -> Unit,
 ) {
     val p = NikonsnapColors
+    val haptics = rememberCameraHaptics()
     LiquidGlassCard(
+        modifier = Modifier
+            .clip(RoundedCornerShape(20.dp))
+            .clickable {
+                haptics.mechanicalToggle()
+                onClick()
+            },
         cornerRadius = 20.dp,
         contentPadding = PaddingValues(14.dp),
     ) {
@@ -614,9 +632,9 @@ private fun HistoryGlassRow(
                     .clip(RoundedCornerShape(10.dp))
                     .border(1.dp, p.hairline, RoundedCornerShape(10.dp)),
             ) {
-                CameraThumbnail(
+                HistoryThumbnail(
                     session = session,
-                    handle = job.handle,
+                    job = job,
                     modifier = Modifier.fillMaxSize(),
                 )
             }
@@ -635,7 +653,15 @@ private fun HistoryGlassRow(
                         modifier = Modifier.weight(1f, fill = false),
                     )
                     transferJobTag(job)?.let { tag ->
-                        LiquidGlassPillBadge(tag, glowing = true, warm = tag == "HDR", cameraAccent = true)
+                        val isSilver = tag.contains("AI HDR")
+                        val isWarm = !isSilver && (tag == "HDR" || tag.contains("LUT") || tag == "HIF→HDR")
+                        LiquidGlassPillBadge(
+                            text = tag,
+                            glowing = true,
+                            warm = isWarm,
+                            silver = isSilver,
+                            cameraAccent = true,
+                        )
                     }
                 }
                 Spacer(Modifier.height(2.dp))
@@ -650,7 +676,7 @@ private fun HistoryGlassRow(
     }
 }
 
-private fun transferJobTag(job: TransferJob): String? {
+internal fun transferJobTag(job: TransferJob): String? {
     val hdr = HdrExportMode.fromCode(job.hdrMode)
     val resTag = if (job.jpegTargetMp > 0) "${job.jpegTargetMp}MP" else null
     if (TransferEngine.isNrawFile(job.format, job.filename)) return "N-RAW"
@@ -665,7 +691,7 @@ private fun transferJobTag(job: TransferJob): String? {
     }
     return when (hdr) {
         HdrExportMode.SDR_TO_HDR_ALGO -> if (resTag != null) "$resTag·算法" else "HDR·算法"
-        HdrExportMode.SDR_TO_HDR_GMNET -> if (resTag != null) "$resTag·AI" else "HDR·AI"
+        HdrExportMode.SDR_TO_HDR_GMNET -> if (resTag != null) "$resTag·AI HDR" else "AI HDR"
         HdrExportMode.HIF_TO_ULTRA_HDR -> if (resTag != null) "$resTag·HDR" else "HIF→HDR"
         HdrExportMode.HIF_TO_SDR_JPG -> if (resTag != null) "$resTag·JPG" else "HIF→JPG"
         HdrExportMode.HIF_ARCHIVE_HEIC -> "HEIC"

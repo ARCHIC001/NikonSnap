@@ -1,8 +1,10 @@
 package dev.nikonsnap.ui
 
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Log
 import androidx.lifecycle.ViewModel
@@ -44,6 +46,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /** UI state for the whole app. */
@@ -78,6 +81,7 @@ data class AppUiState(
     val defaultVideoLutId: String = LutRepository.BUILTIN_NIKON_NLOG,
     val lutPresets: List<LutPreset> = LutRepository.BUILTIN_PRESETS,
     val thumbCacheBytes: Long = 0L,
+    val galleryFilter: GalleryFilterState = GalleryFilterState(),
     val connectingInProgress: Boolean = false,
     val errorMessage: String? = null,
     val transfers: List<TransferJob> = emptyList(),
@@ -117,6 +121,7 @@ class MainViewModel(
     private val _errorMessage = MutableStateFlow<String?>(null)
     private val _wifiLostDuringSession = MutableStateFlow(false)
     private val _thumbCacheBytes = MutableStateFlow(0L)
+    private val _galleryFilter = MutableStateFlow(GalleryFilterState())
 
     private var retryJob: Job? = null
     private var lastAutoAttemptTime: Long = 0
@@ -151,8 +156,8 @@ class MainViewModel(
     ) { t, ts, tqe, lost, cacheBytes -> TransferSlice(t, ts, tqe, lost, cacheBytes) }
 
     private val miscFlow = combine(
-        settingsFlow, _connectingInProgress, _errorMessage, lutRepository.presets,
-    ) { st, c, e, luts -> MiscSlice(st, c, e, luts) }
+        settingsFlow, _connectingInProgress, _errorMessage, lutRepository.presets, _galleryFilter,
+    ) { st, c, e, luts, gf -> MiscSlice(st, c, e, luts, gf) }
 
     val uiState: StateFlow<AppUiState> = combine(
         _wifiInfo, browseFlow, sessionExtrasFlow, transferFlow, miscFlow,
@@ -188,6 +193,7 @@ class MainViewModel(
             defaultVideoLutId = misc.settings.defaultVideoLutId,
             lutPresets = misc.lutPresets,
             thumbCacheBytes = xfer.thumbCacheBytes,
+            galleryFilter = misc.galleryFilter,
             connectingInProgress = misc.connecting,
             errorMessage = misc.error,
             transfers = xfer.transfers,
@@ -444,9 +450,64 @@ class MainViewModel(
         userDisconnected = true
         retryJob?.cancel()
         _wifiLostDuringSession.value = false
+        _galleryFilter.value = GalleryFilterState()
         serviceActive = false
         session.disconnect()
         ConnectionService.stop(appContext)
+    }
+
+    fun updateGalleryFilter(transform: (GalleryFilterState) -> GalleryFilterState) {
+        _galleryFilter.update(transform)
+    }
+
+    fun openInSystemGallery(job: TransferJob) {
+        if (job.localPath.isBlank()) {
+            _errorMessage.value = "未找到该文件的本地保存路径"
+            return
+        }
+        val uri = runCatching { Uri.parse(job.localPath) }.getOrNull() ?: run {
+            _errorMessage.value = "文件路径无效"
+            return
+        }
+        val exists = runCatching {
+            appContext.contentResolver.query(
+                uri,
+                arrayOf(MediaStore.MediaColumns._ID),
+                null,
+                null,
+                null,
+            )?.use { it.moveToFirst() } ?: false
+        }.getOrDefault(false)
+        if (!exists) {
+            _errorMessage.value = "系统相册中未找到该文件，可能已被移动或删除"
+            return
+        }
+
+        val isVideo = TransferEngine.isVideoFile(job.format, job.filename)
+        val fallbackMime = if (isVideo) "video/*" else "image/*"
+        val mime = runCatching { appContext.contentResolver.getType(uri) }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() }
+            ?: fallbackMime
+
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, mime)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+            appContext.startActivity(intent)
+        } catch (_: ActivityNotFoundException) {
+            try {
+                appContext.startActivity(
+                    Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(uri, fallbackMime)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                )
+            } catch (_: ActivityNotFoundException) {
+                _errorMessage.value = "未找到可打开该格式文件的系统应用"
+            }
+        }
     }
 
     fun refreshObjects() {
@@ -656,6 +717,7 @@ class MainViewModel(
         val connecting: Boolean,
         val error: String?,
         val lutPresets: List<LutPreset>,
+        val galleryFilter: GalleryFilterState,
     )
 
     companion object {

@@ -164,10 +164,19 @@ fun VideoPreviewOverlay(
 
             val rawFrame by produceState<Bitmap?>(initialValue = null, key1 = item.handle) {
                 value = withContext(Dispatchers.IO) {
-                    val largeBytes = runCatching { session.thumbnail(item.handle, large = true) }.getOrNull()
-                    decodeCameraBitmap(largeBytes, preferHdr = false)
-                        ?: runCatching { session.thumbnail(item.handle, large = false) }.getOrNull()
-                            ?.let { decodeCameraBitmap(it, preferHdr = false) }
+                    val largePair = runCatching { session.thumbnailWithOrientation(item.handle, large = true) }.getOrNull()
+                    decodeCameraBitmap(
+                        bytes = largePair?.first,
+                        preferHdr = false,
+                        fallbackExifOrientation = largePair?.second ?: 1,
+                    ) ?: runCatching { session.thumbnailWithOrientation(item.handle, large = false) }.getOrNull()
+                        ?.let { (bytes, orient) ->
+                            decodeCameraBitmap(
+                                bytes = bytes,
+                                preferHdr = false,
+                                fallbackExifOrientation = orient,
+                            )
+                        }
                 }
             }
 

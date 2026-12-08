@@ -17,7 +17,7 @@ enum class HdrExportMode(
 ) {
     NONE(0, "", "关闭", "保留原始标准动态范围"),
     SDR_TO_HDR_ALGO(1, "HDR·算法", "摄影算法 HDR", "极速本地高光延展 · 零阴影抬升"),
-    SDR_TO_HDR_GMNET(2, "HDR·AI", "GMNet AI HDR", "智能语义高光预测 · 接近手机原生 HDR"),
+    SDR_TO_HDR_GMNET(2, "AI HDR", "GMNet AI HDR", "智能语义高光预测 · 接近手机原生 HDR"),
     HIF_TO_ULTRA_HDR(3, "HIF→HDR", "Ultra HDR JPG", "物理 10-bit HLG 转安卓原生 HDR"),
     HIF_TO_SDR_JPG(4, "HIF→JPG", "标准 JPG（HLG 校色）", "准确色调映射防发灰 · 兼容微信与旧机型"),
     HIF_ARCHIVE_HEIC(5, "HEIC", "原始 10-bit HEIF（.heic）", "保留 10-bit 原档并改为 .heic 后缀"),
