@@ -33,8 +33,12 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.nikonsnap.camera.CameraObject
+import dev.nikonsnap.transfer.DownloadRequest
+import dev.nikonsnap.transfer.HdrExportMode
 import dev.nikonsnap.transfer.JpegExportPreset
 import dev.nikonsnap.transfer.JpegResizer
+import dev.nikonsnap.transfer.UltraHdrConverter
+import dev.nikonsnap.ui.components.GlassDivider
 import dev.nikonsnap.ui.components.GlassFilterPill
 import dev.nikonsnap.ui.components.LiquidGlassPillBadge
 import dev.nikonsnap.ui.components.LuminousGradientButton
@@ -43,32 +47,35 @@ import dev.nikonsnap.ui.theme.MixedText
 import dev.nikonsnap.ui.theme.NikonsnapColors
 import dev.nikonsnap.ui.theme.NikonsnapType
 
-private enum class BatchScopeFilter(val label: String) {
-    ALL("全部已选"),
+private enum class PhotoBatchScopeFilter(val label: String) {
+    ALL("全部照片"),
     COMPRESSED_ONLY("仅 JPG / HIF"),
     RAW_ONLY("仅 RAW"),
 }
 
 /**
- * Interactive Liquid Glass download specification picker:
- * - Single selection: auto-detects paired JPG/HIF + RAW siblings and offers
- *   one-tap choices (JPG Original / 12 MP / 5 MP, HIF HDR, RAW Original, MOV/N-RAW).
- * - Multi-selection: lets users choose format filter & shared JPG downscale preset.
+ * Dedicated photo download specification sheet (JPG, Nikon `.HIF`, `.NEF` RAW):
+ * completely separated from video export controls.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-fun DownloadOptionsSheet(
+fun PhotoDownloadSheet(
     selectedItems: List<CameraObject>,
     folderObjects: List<CameraObject>,
-    onConfirm: (List<Pair<CameraObject, JpegExportPreset>>) -> Unit,
+    effectiveJpgHdrMode: HdrExportMode = HdrExportMode.NONE,
+    defaultHifExportMode: HdrExportMode = HdrExportMode.HIF_TO_ULTRA_HDR,
+    followUpVideoCount: Int = 0,
+    onConfirm: (List<DownloadRequest>) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    if (selectedItems.isEmpty()) {
+    val photoItems = remember(selectedItems) { selectedItems.filter { !it.isVideo } }
+    if (photoItems.isEmpty()) {
         onDismiss()
         return
     }
     val p = NikonsnapColors
     val haptics = rememberCameraHaptics()
+    val ultraHdrSupported = remember { UltraHdrConverter.isUltraHdrSupported() }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -84,22 +91,21 @@ fun DownloadOptionsSheet(
                 .padding(horizontal = 24.dp)
                 .padding(bottom = 26.dp),
         ) {
-            if (selectedItems.size == 1) {
-                val primary = selectedItems.first()
+            if (photoItems.size == 1) {
+                val primary = photoItems.first()
                 val companion = remember(primary, folderObjects) {
                     JpegResizer.findPairedCompanion(primary, folderObjects)
                 }
                 val jpgObj = listOfNotNull(primary, companion).firstOrNull { it.isJpeg }
                 val hifObj = listOfNotNull(primary, companion).firstOrNull { it.isHeif }
                 val rawObj = listOfNotNull(primary, companion).firstOrNull { it.isRaw }
-                val videoObj = if (primary.isVideo) primary else null
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("选择下载规格", style = NikonsnapType.sectionTitle, color = p.ink)
+                    Text("照片下载规格", style = NikonsnapType.sectionTitle, color = p.ink)
                     LiquidGlassPillBadge(
                         text = if (companion != null) "${primary.baseStem} · RAW+照片" else primary.filename,
                         cameraAccent = true,
@@ -116,18 +122,19 @@ fun DownloadOptionsSheet(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (jpgObj != null) {
                         val origDim = formatDimensionTag(jpgObj.width, jpgObj.height)
-                        DownloadOptionRow(
+                        val jpgHdr = effectiveJpgHdrMode.isUltraHdrOutput
+                        PhotoOptionRow(
                             title = "JPG · 原分辨率",
                             subtitle = listOfNotNull(
                                 origDim,
                                 formatBytes(jpgObj.size),
-                                "保留完整像素",
+                                if (jpgHdr) "保留完整像素 · HDR 增强" else "保留完整像素",
                             ).joinToString(" · "),
-                            badge = "原图",
+                            badge = if (jpgHdr) "原图·HDR" else "原图",
                             warm = true,
                             onClick = {
                                 haptics.shutterRelease()
-                                onConfirm(listOf(jpgObj to JpegExportPreset.ORIGINAL))
+                                onConfirm(listOf(DownloadRequest(jpgObj, JpegExportPreset.ORIGINAL, effectiveJpgHdrMode)))
                             },
                         )
 
@@ -144,42 +151,129 @@ fun DownloadOptionsSheet(
                                 } else {
                                     null
                                 }
-                                DownloadOptionRow(
+                                PhotoOptionRow(
                                     title = "JPG · ${preset.targetMegapixels} MP",
                                     subtitle = listOfNotNull(
                                         targetDim,
                                         preset.detail,
                                     ).joinToString(" · "),
-                                    badge = preset.shortBadge,
+                                    badge = if (jpgHdr) "${preset.shortBadge}·HDR" else preset.shortBadge,
                                     warm = false,
                                     onClick = {
                                         haptics.shutterRelease()
-                                        onConfirm(listOf(jpgObj to preset))
+                                        onConfirm(listOf(DownloadRequest(jpgObj, preset, effectiveJpgHdrMode)))
                                     },
                                 )
                             }
                     }
 
                     if (hifObj != null) {
-                        DownloadOptionRow(
-                            title = "HIF · 原分辨率 (10-bit HDR)",
+                        var hifPreset by remember(hifObj.handle) { mutableStateOf(JpegExportPreset.ORIGINAL) }
+                        if (jpgObj != null) {
+                            Spacer(Modifier.height(4.dp))
+                            GlassDivider()
+                            Spacer(Modifier.height(4.dp))
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("HIF (10-bit HLG) 转码分辨率", style = NikonsnapType.caption, color = p.inkSecondary)
+                            LiquidGlassPillBadge(hifPreset.shortBadge, cameraAccent = true)
+                        }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            JpegExportPreset.entries.forEach { preset ->
+                                GlassFilterPill(
+                                    label = if (preset == JpegExportPreset.ORIGINAL) "原分辨率" else "${preset.targetMegapixels} MP",
+                                    selected = hifPreset == preset,
+                                    onClick = { hifPreset = preset },
+                                )
+                            }
+                        }
+
+                        val hifDim = if (hifObj.width > 0 && hifObj.height > 0) {
+                            val (w, h) = JpegResizer.computeTargetDimensions(
+                                hifObj.width.toInt(),
+                                hifObj.height.toInt(),
+                                hifPreset.targetMegapixels,
+                            )
+                            "${w}×${h}"
+                        } else {
+                            null
+                        }
+
+                        if (ultraHdrSupported) {
+                            PhotoOptionRow(
+                                title = "Ultra HDR JPG（推荐 · 手机真 HDR）",
+                                subtitle = listOfNotNull(
+                                    hifDim,
+                                    "10-bit HLG 物理高光转安卓原生 HDR",
+                                ).joinToString(" · "),
+                                badge = "HIF→HDR",
+                                warm = true,
+                                selected = defaultHifExportMode == HdrExportMode.HIF_TO_ULTRA_HDR,
+                                onClick = {
+                                    haptics.shutterRelease()
+                                    onConfirm(listOf(DownloadRequest(hifObj, hifPreset, HdrExportMode.HIF_TO_ULTRA_HDR)))
+                                },
+                            )
+                        }
+
+                        PhotoOptionRow(
+                            title = "标准 JPG（HLG 校色 · 防发灰）",
                             subtitle = listOfNotNull(
-                                formatDimensionTag(hifObj.width, hifObj.height),
-                                formatBytes(hifObj.size),
-                                "保留 HLG 高动态范围信息",
+                                hifDim,
+                                "BT.2408 色调映射 · 兼容微信与旧机型",
                             ).joinToString(" · "),
-                            badge = "HIF · HDR",
-                            warm = true,
+                            badge = "HIF→JPG",
+                            warm = !ultraHdrSupported,
+                            selected = defaultHifExportMode == HdrExportMode.HIF_TO_SDR_JPG,
                             onClick = {
                                 haptics.shutterRelease()
-                                onConfirm(listOf(hifObj to JpegExportPreset.ORIGINAL))
+                                onConfirm(listOf(DownloadRequest(hifObj, hifPreset, HdrExportMode.HIF_TO_SDR_JPG)))
+                            },
+                        )
+
+                        val origHifDim = formatDimensionTag(hifObj.width, hifObj.height)
+                        PhotoOptionRow(
+                            title = "原始 10-bit HEIF（.heic 后缀）",
+                            subtitle = listOfNotNull(
+                                origHifDim,
+                                formatBytes(hifObj.size),
+                                "转为 .heic 提升手机相册与修图识别",
+                            ).joinToString(" · "),
+                            badge = "HEIC",
+                            selected = defaultHifExportMode == HdrExportMode.HIF_ARCHIVE_HEIC,
+                            onClick = {
+                                haptics.shutterRelease()
+                                onConfirm(listOf(DownloadRequest(hifObj, JpegExportPreset.ORIGINAL, HdrExportMode.HIF_ARCHIVE_HEIC)))
+                            },
+                        )
+
+                        PhotoOptionRow(
+                            title = "原始 10-bit HEIF（.HIF 原档）",
+                            subtitle = listOfNotNull(
+                                origHifDim,
+                                formatBytes(hifObj.size),
+                                "原样保留尼康 .HIF 供电脑后期",
+                            ).joinToString(" · "),
+                            badge = "HIF",
+                            selected = defaultHifExportMode == HdrExportMode.HIF_ARCHIVE_HIF,
+                            onClick = {
+                                haptics.shutterRelease()
+                                onConfirm(listOf(DownloadRequest(hifObj, JpegExportPreset.ORIGINAL, HdrExportMode.HIF_ARCHIVE_HIF)))
                             },
                         )
                     }
 
                     if (rawObj != null) {
                         val ext = rawObj.extension.ifEmpty { "RAW" }
-                        DownloadOptionRow(
+                        PhotoOptionRow(
                             title = "RAW 原始文件 ($ext)",
                             subtitle = listOfNotNull(
                                 formatDimensionTag(rawObj.width, rawObj.height),
@@ -190,66 +284,50 @@ fun DownloadOptionsSheet(
                             warm = jpgObj == null && hifObj == null,
                             onClick = {
                                 haptics.shutterRelease()
-                                onConfirm(listOf(rawObj to JpegExportPreset.ORIGINAL))
-                            },
-                        )
-                    }
-
-                    if (videoObj != null) {
-                        val badge = videoObj.formatBadgeLabel
-                        DownloadOptionRow(
-                            title = when {
-                                videoObj.isNraw -> "N-RAW 原始视频 (NEV)"
-                                videoObj.isRedRaw -> "RED RAW 原始视频 (R3D)"
-                                else -> "视频原片 ($badge)"
-                            },
-                            subtitle = listOfNotNull(
-                                formatDimensionTag(videoObj.width, videoObj.height),
-                                formatBytes(videoObj.size),
-                                when {
-                                    videoObj.isNraw -> "尼康高比特无损 RAW 视频"
-                                    videoObj.isRedRaw -> "REDCODE RAW 无损电影视频"
-                                    else -> "保存至 Movies/Nikonsnap"
-                                },
-                            ).joinToString(" · "),
-                            badge = badge,
-                            warm = true,
-                            onClick = {
-                                haptics.shutterRelease()
-                                onConfirm(listOf(videoObj to JpegExportPreset.ORIGINAL))
+                                onConfirm(listOf(DownloadRequest(rawObj, JpegExportPreset.ORIGINAL, HdrExportMode.NONE)))
                             },
                         )
                     }
                 }
             } else {
                 var selectedPreset by remember { mutableStateOf(JpegExportPreset.ORIGINAL) }
-                var scopeFilter by remember { mutableStateOf(BatchScopeFilter.ALL) }
+                var scopeFilter by remember { mutableStateOf(PhotoBatchScopeFilter.ALL) }
+                var batchHifMode by remember(defaultHifExportMode) {
+                    mutableStateOf(
+                        if (!ultraHdrSupported && defaultHifExportMode == HdrExportMode.HIF_TO_ULTRA_HDR) {
+                            HdrExportMode.HIF_TO_SDR_JPG
+                        } else {
+                            defaultHifExportMode
+                        }
+                    )
+                }
 
-                val jpgCount = selectedItems.count { it.isJpeg }
-                val hifCount = selectedItems.count { it.isHeif }
-                val rawCount = selectedItems.count { it.isRaw }
-                val nrawCount = selectedItems.count { it.isNraw }
-                val r3dCount = selectedItems.count { it.isRedRaw }
-                val stdVideoCount = selectedItems.count { it.isVideo && !it.isRawVideo }
-
+                val jpgCount = photoItems.count { it.isJpeg }
+                val hifCount = photoItems.count { it.isHeif }
+                val rawCount = photoItems.count { it.isRaw }
                 val hasMixedPhotoRaw = (jpgCount + hifCount) > 0 && rawCount > 0
-                val filteredItems = remember(selectedItems, scopeFilter) {
+
+                val filteredItems = remember(photoItems, scopeFilter) {
                     when (scopeFilter) {
-                        BatchScopeFilter.ALL -> selectedItems
-                        BatchScopeFilter.COMPRESSED_ONLY -> selectedItems.filter { it.isJpeg || it.isHeif }
-                        BatchScopeFilter.RAW_ONLY -> selectedItems.filter { it.isRaw }
+                        PhotoBatchScopeFilter.ALL -> photoItems
+                        PhotoBatchScopeFilter.COMPRESSED_ONLY -> photoItems.filter { it.isJpeg || it.isHeif }
+                        PhotoBatchScopeFilter.RAW_ONLY -> photoItems.filter { it.isRaw }
                     }
                 }
                 val activeJpgCount = filteredItems.count { it.isJpeg }
-                val hasNonJpgOriginals = filteredItems.any { !it.isJpeg }
+                val activeHifCount = filteredItems.count { it.isHeif }
+                val hifNeedsResize = activeHifCount > 0 &&
+                    (batchHifMode == HdrExportMode.HIF_TO_ULTRA_HDR || batchHifMode == HdrExportMode.HIF_TO_SDR_JPG)
+                val showResolutionPicker = activeJpgCount > 0 || hifNeedsResize
+                val hasRaw = filteredItems.any { it.isRaw }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("批量下载选项", style = NikonsnapType.sectionTitle, color = p.ink)
-                    LiquidGlassPillBadge("已选 ${selectedItems.size} 项", cameraAccent = true, glowing = true)
+                    Text("批量照片下载", style = NikonsnapType.sectionTitle, color = p.ink)
+                    LiquidGlassPillBadge("已选 ${photoItems.size} 张", cameraAccent = true, glowing = true)
                 }
                 Spacer(Modifier.height(10.dp))
 
@@ -260,9 +338,6 @@ fun DownloadOptionsSheet(
                     if (jpgCount > 0) LiquidGlassPillBadge("JPG ×$jpgCount", cameraAccent = true)
                     if (hifCount > 0) LiquidGlassPillBadge("HIF HDR ×$hifCount", glowing = true, warm = true, cameraAccent = true)
                     if (rawCount > 0) LiquidGlassPillBadge("RAW ×$rawCount", cameraAccent = true)
-                    if (nrawCount > 0) LiquidGlassPillBadge("N-RAW ×$nrawCount", cameraAccent = true)
-                    if (r3dCount > 0) LiquidGlassPillBadge("R3D ×$r3dCount", cameraAccent = true)
-                    if (stdVideoCount > 0) LiquidGlassPillBadge("视频 ×$stdVideoCount", cameraAccent = true)
                 }
 
                 if (hasMixedPhotoRaw) {
@@ -273,7 +348,7 @@ fun DownloadOptionsSheet(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        BatchScopeFilter.entries.forEach { scope ->
+                        PhotoBatchScopeFilter.entries.forEach { scope ->
                             GlassFilterPill(
                                 label = scope.label,
                                 selected = scopeFilter == scope,
@@ -283,15 +358,40 @@ fun DownloadOptionsSheet(
                     }
                 }
 
-                if (activeJpgCount > 0) {
+                if (activeHifCount > 0) {
                     Spacer(Modifier.height(16.dp))
-                    Text("JPG 输出规格", style = NikonsnapType.caption, color = p.inkSecondary)
+                    Text("HIF 导出格式", style = NikonsnapType.caption, color = p.inkSecondary)
+                    Spacer(Modifier.height(8.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        HdrExportMode.hifModes
+                            .filter { ultraHdrSupported || it != HdrExportMode.HIF_TO_ULTRA_HDR }
+                            .forEach { mode ->
+                                GlassFilterPill(
+                                    label = when (mode) {
+                                        HdrExportMode.HIF_TO_ULTRA_HDR -> "Ultra HDR JPG"
+                                        HdrExportMode.HIF_TO_SDR_JPG -> "标准 JPG"
+                                        HdrExportMode.HIF_ARCHIVE_HEIC -> ".heic"
+                                        else -> ".HIF 原档"
+                                    },
+                                    selected = batchHifMode == mode,
+                                    onClick = { batchHifMode = mode },
+                                )
+                            }
+                    }
+                }
+
+                if (showResolutionPicker) {
+                    Spacer(Modifier.height(16.dp))
+                    Text("输出分辨率", style = NikonsnapType.caption, color = p.inkSecondary)
                     Spacer(Modifier.height(8.dp))
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         JpegExportPreset.entries.forEach { preset ->
                             val isSelected = selectedPreset == preset
-                            DownloadOptionRow(
-                                title = preset.label,
+                            PhotoOptionRow(
+                                title = if (preset == JpegExportPreset.ORIGINAL) "原分辨率" else "${preset.targetMegapixels} MP 精选",
                                 subtitle = preset.detail,
                                 badge = preset.shortBadge,
                                 warm = isSelected,
@@ -305,26 +405,37 @@ fun DownloadOptionsSheet(
                     }
                 }
 
-                if (hasNonJpgOriginals) {
+                if (hasRaw) {
                     Spacer(Modifier.height(10.dp))
                     MixedText(
-                        text = "HIF (HDR)、RAW 与视频文件（含 N-RAW / R3D）将保持原始无损格式下载",
+                        text = "RAW (.NEF) 将保持原始无损格式下载",
                         style = NikonsnapType.caption,
                         color = p.inkSecondary,
                     )
                 }
 
                 Spacer(Modifier.height(18.dp))
+                val ctaText = if (followUpVideoCount > 0) {
+                    "确定照片 (${filteredItems.size} 张) · 下一步设置 $followUpVideoCount 个视频"
+                } else {
+                    "开始下载 (${filteredItems.size} 张照片)"
+                }
                 LuminousGradientButton(
-                    text = "开始下载 (${filteredItems.size} 项)",
+                    text = ctaText,
                     enabled = filteredItems.isNotEmpty(),
                     icon = Icons.Rounded.Download,
                     warm = true,
                     onClick = {
                         haptics.shutterRelease()
                         val requests = filteredItems.map { item ->
-                            val preset = if (item.isJpeg) selectedPreset else JpegExportPreset.ORIGINAL
-                            item to preset
+                            when {
+                                item.isJpeg -> DownloadRequest(item, selectedPreset, effectiveJpgHdrMode)
+                                item.isHeif -> {
+                                    val p2 = if (hifNeedsResize) selectedPreset else JpegExportPreset.ORIGINAL
+                                    DownloadRequest(item, p2, batchHifMode)
+                                }
+                                else -> DownloadRequest(item, JpegExportPreset.ORIGINAL, HdrExportMode.NONE)
+                            }
                         }
                         onConfirm(requests)
                     },
@@ -336,7 +447,7 @@ fun DownloadOptionsSheet(
 }
 
 @Composable
-private fun DownloadOptionRow(
+private fun PhotoOptionRow(
     title: String,
     subtitle: String,
     badge: String,
@@ -392,5 +503,5 @@ private fun DownloadOptionRow(
     }
 }
 
-private fun formatDimensionTag(width: Long, height: Long): String? =
+internal fun formatDimensionTag(width: Long, height: Long): String? =
     if (width > 0L && height > 0L) "${width}×${height}" else null

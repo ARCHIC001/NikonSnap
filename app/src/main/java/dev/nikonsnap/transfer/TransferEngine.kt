@@ -10,6 +10,7 @@ import android.util.Log
 import dev.nikonsnap.camera.CameraObject
 import dev.nikonsnap.camera.CameraSession
 import dev.nikonsnap.camera.SessionState
+import dev.nikonsnap.data.LutRepository
 import dev.nikonsnap.data.TransferDao
 import dev.nikonsnap.data.TransferJob
 import dev.nikonsnap.ptpip.PtpException
@@ -41,6 +42,8 @@ data class TransferStats(
     val bytesPerSec: Double,
     val etaSeconds: Long?,
     val queueRemainingBytes: Long,
+    val processingLabel: String? = null,
+    val processingProgress: Int? = null,
 )
 
 /**
@@ -55,6 +58,7 @@ class TransferEngine(
     private val dao: TransferDao,
     private val session: CameraSession,
     private val scope: CoroutineScope,
+    private val lutRepository: LutRepository = LutRepository(appContext),
 ) {
     private val _busy = MutableStateFlow(false)
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
@@ -72,6 +76,8 @@ class TransferEngine(
 
     @Volatile
     var organizeByModelAndDate: Boolean = false
+
+    private val gmnetEngine by lazy { GmnetGainmapEngine(appContext) }
 
     // NB: must be declared after every field workerLoop() touches — the scope
     // may run on Dispatchers.Main.immediate and execute workerLoop() during
@@ -98,6 +104,9 @@ class TransferEngine(
             dao.byStatus(TransferJob.STATUS_DOWNLOADING).forEach {
                 dao.updateProgress(it.id, TransferJob.STATUS_PAUSED, it.transferredBytes)
             }
+            dao.byStatus(TransferJob.STATUS_PROCESSING).forEach {
+                dao.updateProgress(it.id, TransferJob.STATUS_PAUSED, it.transferredBytes)
+            }
         }
         kickWorker()
     }
@@ -106,9 +115,40 @@ class TransferEngine(
         obj: CameraObject,
         cameraModel: String = "",
         jpegPreset: JpegExportPreset = JpegExportPreset.ORIGINAL,
+        hdrMode: HdrExportMode = HdrExportMode.NONE,
+        videoTargetHeight: Int = 0,
+        videoLutId: String = "",
     ) {
-        val targetMp = if (obj.isJpeg) jpegPreset.targetMegapixels else 0
-        if (dao.findActiveByHandle(obj.handle, targetMp) != null) return
+        val sanitizedHdr = when {
+            obj.isJpeg -> HdrExportMode.sanitizeForJpg(hdrMode.code)
+            obj.isHeif -> HdrExportMode.sanitizeForHif(hdrMode.code)
+            else -> HdrExportMode.NONE
+        }
+        val allowResize = obj.isJpeg || (
+            obj.isHeif && (
+                sanitizedHdr == HdrExportMode.HIF_TO_ULTRA_HDR ||
+                    sanitizedHdr == HdrExportMode.HIF_TO_SDR_JPG
+                )
+            )
+        val targetMp = if (allowResize) jpegPreset.targetMegapixels else 0
+        val isStdVideo = obj.isVideo && !obj.isRawVideo
+        val sanitizedVideoHeight = if (isStdVideo && videoTargetHeight > 0) {
+            VideoExportOptions.TARGET_1080P
+        } else {
+            0
+        }
+        val sanitizedVideoLutId = if (isStdVideo) videoLutId.trim() else ""
+
+        if (dao.findActiveByHandle(
+                obj.handle,
+                targetMp,
+                sanitizedHdr.code,
+                sanitizedVideoHeight,
+                sanitizedVideoLutId,
+            ) != null
+        ) {
+            return
+        }
         dao.insert(
             TransferJob(
                 handle = obj.handle,
@@ -119,6 +159,9 @@ class TransferEngine(
                 cameraModel = cameraModel,
                 captureDate = obj.captureDate,
                 jpegTargetMp = targetMp,
+                hdrMode = sanitizedHdr.code,
+                videoTargetHeight = sanitizedVideoHeight,
+                videoLutId = sanitizedVideoLutId,
             )
         )
         kickWorker()
@@ -362,26 +405,126 @@ class TransferEngine(
                 throw IOException("传输不完整（$offset / ${job.totalBytes} 字节）")
             }
 
-            val savedUri = withContext(Dispatchers.IO) {
+            withContext(Dispatchers.IO) {
                 if (target.exists()) target.delete()
                 if (!part.renameTo(target)) {
                     throw IOException("无法整理临时文件：${part.name}")
                 }
-                val isJpeg = job.format == 0x3801 ||
-                    job.filename.endsWith(".jpg", ignoreCase = true) ||
-                    job.filename.endsWith(".jpeg", ignoreCase = true)
-                val preset = if (isJpeg) JpegExportPreset.fromTargetMp(job.jpegTargetMp) else JpegExportPreset.ORIGINAL
-                val fileToPublish = if (preset != JpegExportPreset.ORIGINAL) {
-                    JpegResizer.resizeJpegFile(target, preset)
+            }
+
+            val isVideo = isVideoFile(job.format, job.filename)
+            val isStdVideo = isVideo && !isRawVideoFile(job.format, job.filename)
+            val needsVideoTranscode = isStdVideo && (job.videoTargetHeight > 0 || job.videoLutId.isNotEmpty())
+
+            val savedUri = if (needsVideoTranscode) {
+                dao.updateProgress(job.id, TransferJob.STATUS_PROCESSING, offset)
+                val lutPreset = if (job.videoLutId.isNotEmpty()) {
+                    lutRepository.findById(job.videoLutId)
+                        ?: throw IOException("未找到指定的 3D LUT 预设")
                 } else {
-                    target
+                    null
                 }
-                val displayName = JpegResizer.outputDisplayName(job.filename, preset)
+                val cubeLut = if (lutPreset != null) {
+                    lutRepository.loadCubeLut(lutPreset.id)
+                        ?: throw IOException("无法加载 LUT 文件：${lutPreset.name}")
+                } else {
+                    null
+                }
+                val procLabel = buildString {
+                    if (job.videoTargetHeight > 0) append("${job.videoTargetHeight}p")
+                    if (lutPreset != null) {
+                        if (isNotEmpty()) append(" · ")
+                        append(lutPreset.shortTag)
+                    }
+                }.ifEmpty { "视频转码" }
+                val outFile = File(stageDir, "${stageStem}_out.mp4")
+                val queuedOthers = computeQueuedOthersBytes(job.id)
+                _stats.value = TransferStats(
+                    activeJobId = job.id,
+                    handle = job.handle,
+                    activeJobBytes = offset,
+                    bytesPerSec = 0.0,
+                    etaSeconds = null,
+                    queueRemainingBytes = queuedOthers,
+                    processingLabel = procLabel,
+                    processingProgress = 0,
+                )
                 try {
-                    publishToMediaStore(fileToPublish, job, displayName)
+                    VideoTranscoder.transcode(
+                        context = appContext,
+                        inputFile = target,
+                        outputFile = outFile,
+                        targetShortSide = job.videoTargetHeight,
+                        lut = cubeLut,
+                    ) { pct ->
+                        _stats.value = TransferStats(
+                            activeJobId = job.id,
+                            handle = job.handle,
+                            activeJobBytes = offset,
+                            bytesPerSec = 0.0,
+                            etaSeconds = null,
+                            queueRemainingBytes = queuedOthers,
+                            processingLabel = procLabel,
+                            processingProgress = pct,
+                        )
+                    }
+                    if (cancelledJobIds.remove(job.id)) {
+                        withContext(Dispatchers.IO) { deleteStagingFilesFor(job) }
+                        return
+                    }
+                    val displayName = VideoExportOptions.outputDisplayName(
+                        originalFilename = job.filename,
+                        targetShortSide = job.videoTargetHeight,
+                        lutShortTag = lutPreset?.shortTag,
+                    )
+                    withContext(Dispatchers.IO) {
+                        publishToMediaStore(outFile, job, displayName)
+                    }
                 } finally {
-                    if (fileToPublish !== target) fileToPublish.delete()
-                    target.delete()
+                    withContext(Dispatchers.IO) {
+                        outFile.delete()
+                        target.delete()
+                    }
+                }
+            } else {
+                withContext(Dispatchers.IO) {
+                    val isJpeg = job.format == 0x3801 ||
+                        job.filename.endsWith(".jpg", ignoreCase = true) ||
+                        job.filename.endsWith(".jpeg", ignoreCase = true)
+                    val isHeif = job.format == 0x3812 ||
+                        job.filename.endsWith(".hif", ignoreCase = true) ||
+                        job.filename.endsWith(".heif", ignoreCase = true) ||
+                        job.filename.endsWith(".heic", ignoreCase = true)
+                    val hdrMode = when {
+                        isJpeg -> HdrExportMode.sanitizeForJpg(job.hdrMode)
+                        isHeif -> HdrExportMode.sanitizeForHif(job.hdrMode)
+                        else -> HdrExportMode.NONE
+                    }
+                    val allowResize = isJpeg || (
+                        isHeif && (
+                            hdrMode == HdrExportMode.HIF_TO_ULTRA_HDR ||
+                                hdrMode == HdrExportMode.HIF_TO_SDR_JPG
+                            )
+                        )
+                    val preset = if (allowResize) JpegExportPreset.fromTargetMp(job.jpegTargetMp) else JpegExportPreset.ORIGINAL
+                    val fileToPublish = when {
+                        isJpeg && hdrMode.isUltraHdrOutput ->
+                            UltraHdrConverter.convertJpegToUltraHdr(target, preset, hdrMode, gmnetEngine)
+                        isJpeg && preset != JpegExportPreset.ORIGINAL ->
+                            JpegResizer.resizeJpegFile(target, preset)
+                        isHeif && hdrMode == HdrExportMode.HIF_TO_ULTRA_HDR ->
+                            UltraHdrConverter.convertHifToJpeg(target, preset, toUltraHdr = true)
+                        isHeif && hdrMode == HdrExportMode.HIF_TO_SDR_JPG ->
+                            UltraHdrConverter.convertHifToJpeg(target, preset, toUltraHdr = false)
+                        else -> target
+                    }
+                    val displayName = HdrExportOptions.outputDisplayName(job.filename, preset, hdrMode)
+                    try {
+                        publishToMediaStore(fileToPublish, job, displayName)
+                    } finally {
+                        if (fileToPublish !== target) fileToPublish.delete()
+                        target.delete()
+                    }
                 }
             }
 
@@ -538,18 +681,26 @@ class TransferEngine(
         return uri
     }
 
-    private fun stagingStem(job: TransferJob): String =
-        if (job.jpegTargetMp > 0) "mp${job.jpegTargetMp}_${job.filename}" else job.filename
+    private fun stagingStem(job: TransferJob): String = buildString {
+        if (job.jpegTargetMp > 0) append("mp${job.jpegTargetMp}_")
+        if (job.hdrMode != 0) append("hdr${job.hdrMode}_")
+        if (job.videoTargetHeight > 0) append("vh${job.videoTargetHeight}_")
+        if (job.videoLutId.isNotEmpty()) append("vlut${job.videoLutId.hashCode()}_")
+        append(job.filename)
+    }
 
     private fun deleteStagingFilesFor(job: TransferJob) {
         val stem = stagingStem(job)
         File(stageDir, "$stem.part").delete()
         File(stageDir, stem).delete()
+        File(stageDir, "${stem}_out.mp4").delete()
+        File(stageDir, "${stem}_out_audtmp.mp4").delete()
     }
 
     internal fun mimeFor(filename: String): String = when (filename.substringAfterLast('.').uppercase()) {
         "JPG", "JPEG" -> "image/jpeg"
-        "HIF", "HEIF", "HEIC" -> "image/heif"
+        "HEIC" -> "image/heic"
+        "HIF", "HEIF" -> "image/heif"
         "NEF" -> "image/x-nikon-nef"
         "PNG" -> "image/png"
         "MOV" -> "video/quicktime"

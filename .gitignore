@@ -4,6 +4,7 @@ build/
 !gradle/wrapper/gradle-wrapper.jar
 
 # Android
+.cxx/
 local.properties
 *.apk
 *.aab

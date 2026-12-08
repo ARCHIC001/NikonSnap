@@ -414,8 +414,6 @@ fun PhotoPreviewOverlay(
                     }
                     val formatLabel = when {
                         currentObj.isHdrPhoto -> "HIF HDR"
-                        currentObj.isNraw -> "N-RAW"
-                        currentObj.isRedRaw -> "R3D"
                         else -> currentObj.extension.ifEmpty { "RAW" }
                     }
                     Row(

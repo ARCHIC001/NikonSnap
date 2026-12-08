@@ -2,6 +2,7 @@ package dev.nikonsnap.ui
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.provider.Settings
 import android.util.Log
 import androidx.lifecycle.ViewModel
@@ -16,15 +17,20 @@ import dev.nikonsnap.camera.CameraSession
 import dev.nikonsnap.camera.CameraStorage
 import dev.nikonsnap.camera.SessionState
 import dev.nikonsnap.data.AppSettings
+import dev.nikonsnap.data.LutPreset
+import dev.nikonsnap.data.LutRepository
 import dev.nikonsnap.data.SettingsRepository
 import dev.nikonsnap.data.TransferDao
 import dev.nikonsnap.data.TransferJob
 import dev.nikonsnap.ptpip.PTPIP_PORT
 import dev.nikonsnap.ptpip.PtpCameraBusyException
 import dev.nikonsnap.ptpip.PtpTransportException
+import dev.nikonsnap.transfer.CubeLut
+import dev.nikonsnap.transfer.HdrExportMode
 import dev.nikonsnap.transfer.JpegExportPreset
 import dev.nikonsnap.transfer.TransferEngine
 import dev.nikonsnap.transfer.TransferStats
+import dev.nikonsnap.transfer.UltraHdrConverter
 import dev.nikonsnap.wifi.CameraDiscovery
 import dev.nikonsnap.wifi.CameraWifiInfo
 import dev.nikonsnap.wifi.WifiConnector
@@ -66,6 +72,11 @@ data class AppUiState(
     val keepAliveMs: Long = AppSettings.DEFAULT_KEEPALIVE_MS,
     val subnetScanEnabled: Boolean = false,
     val organizeByModelAndDate: Boolean = false,
+    val jpgHdrEnabled: Boolean = true,
+    val jpgHdrEngine: Int = HdrExportMode.SDR_TO_HDR_GMNET.code,
+    val defaultHifExportMode: Int = HdrExportMode.HIF_TO_ULTRA_HDR.code,
+    val defaultVideoLutId: String = LutRepository.BUILTIN_NIKON_NLOG,
+    val lutPresets: List<LutPreset> = LutRepository.BUILTIN_PRESETS,
     val thumbCacheBytes: Long = 0L,
     val connectingInProgress: Boolean = false,
     val errorMessage: String? = null,
@@ -75,6 +86,13 @@ data class AppUiState(
     /** Whether the current Wi-Fi is (or matches) a Nikon camera hotspot. */
     val onCameraNetwork: Boolean
         get() = isCameraSsid(wifiSsid, lastSsid)
+
+    val effectiveJpgHdrMode: HdrExportMode
+        get() = if (jpgHdrEnabled && UltraHdrConverter.isUltraHdrSupported()) {
+            HdrExportMode.sanitizeForJpgEngine(jpgHdrEngine)
+        } else {
+            HdrExportMode.NONE
+        }
 }
 
 fun isCameraSsid(ssid: String?, lastCameraSsid: String?): Boolean {
@@ -91,6 +109,7 @@ class MainViewModel(
     private val engine: TransferEngine,
     private val dao: TransferDao,
     private val settings: SettingsRepository,
+    val lutRepository: LutRepository,
 ) : ViewModel() {
 
     private val _wifiInfo = MutableStateFlow<CameraWifiInfo?>(null)
@@ -132,8 +151,8 @@ class MainViewModel(
     ) { t, ts, tqe, lost, cacheBytes -> TransferSlice(t, ts, tqe, lost, cacheBytes) }
 
     private val miscFlow = combine(
-        settingsFlow, _connectingInProgress, _errorMessage,
-    ) { st, c, e -> MiscSlice(st, c, e) }
+        settingsFlow, _connectingInProgress, _errorMessage, lutRepository.presets,
+    ) { st, c, e, luts -> MiscSlice(st, c, e, luts) }
 
     val uiState: StateFlow<AppUiState> = combine(
         _wifiInfo, browseFlow, sessionExtrasFlow, transferFlow, miscFlow,
@@ -163,6 +182,11 @@ class MainViewModel(
             keepAliveMs = misc.settings.keepAliveMs,
             subnetScanEnabled = misc.settings.subnetScanEnabled,
             organizeByModelAndDate = misc.settings.organizeByModelAndDate,
+            jpgHdrEnabled = misc.settings.jpgHdrEnabled,
+            jpgHdrEngine = misc.settings.jpgHdrEngine,
+            defaultHifExportMode = misc.settings.defaultHifExportMode,
+            defaultVideoLutId = misc.settings.defaultVideoLutId,
+            lutPresets = misc.lutPresets,
             thumbCacheBytes = xfer.thumbCacheBytes,
             connectingInProgress = misc.connecting,
             errorMessage = misc.error,
@@ -440,11 +464,23 @@ class MainViewModel(
     fun download(
         obj: CameraObject,
         jpegPreset: JpegExportPreset = JpegExportPreset.ORIGINAL,
+        hdrMode: HdrExportMode = HdrExportMode.NONE,
+        videoTargetHeight: Int = 0,
+        videoLutId: String = "",
     ) {
         val model = (uiState.value.sessionState as? SessionState.Connected)?.model
             ?: uiState.value.lastName
             ?: ""
-        viewModelScope.launch { engine.enqueue(obj, model, jpegPreset) }
+        viewModelScope.launch {
+            engine.enqueue(
+                obj = obj,
+                cameraModel = model,
+                jpegPreset = jpegPreset,
+                hdrMode = hdrMode,
+                videoTargetHeight = videoTargetHeight,
+                videoLutId = videoLutId,
+            )
+        }
     }
 
     fun pauseTransfer(jobId: Long) {
@@ -481,6 +517,60 @@ class MainViewModel(
 
     fun setOrganizeByModelAndDate(enabled: Boolean) {
         viewModelScope.launch { settings.setOrganizeByModelAndDate(enabled) }
+    }
+
+    fun setJpgHdrEnabled(enabled: Boolean) {
+        viewModelScope.launch { settings.setJpgHdrEnabled(enabled) }
+    }
+
+    fun setJpgHdrEngine(mode: HdrExportMode) {
+        viewModelScope.launch {
+            settings.setJpgHdrEngine(HdrExportMode.sanitizeForJpgEngine(mode.code).code)
+        }
+    }
+
+    fun setDefaultHifExportMode(mode: HdrExportMode) {
+        viewModelScope.launch { settings.setDefaultHifExportMode(mode.code) }
+    }
+
+    fun setDefaultVideoLutId(lutId: String) {
+        viewModelScope.launch { settings.setDefaultVideoLutId(lutId) }
+    }
+
+    suspend fun loadCubeLut(id: String): CubeLut? = lutRepository.loadCubeLut(id)
+
+    fun importCustomLuts(uris: List<Uri>, onImported: ((LutPreset) -> Unit)? = null) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            var count = 0
+            var lastPreset: LutPreset? = null
+            var lastError: String? = null
+            for (uri in uris) {
+                lutRepository.importFromUri(uri)
+                    .onSuccess { preset ->
+                        count++
+                        lastPreset = preset
+                    }
+                    .onFailure { e ->
+                        lastError = e.message ?: "格式无效"
+                    }
+            }
+            if (count > 0) {
+                _errorMessage.value = "已导入 $count 个 3D LUT"
+                lastPreset?.let { onImported?.invoke(it) }
+            } else if (lastError != null) {
+                _errorMessage.value = "导入 LUT 失败：$lastError"
+            }
+        }
+    }
+
+    fun deleteCustomLut(id: String) {
+        viewModelScope.launch {
+            lutRepository.deleteCustomLut(id)
+            if (settingsFlow.value.defaultVideoLutId == id) {
+                settings.setDefaultVideoLutId(LutRepository.BUILTIN_NIKON_NLOG)
+            }
+        }
     }
 
     fun clearSavedCamera() {
@@ -532,8 +622,8 @@ class MainViewModel(
             val discovery = CameraDiscovery()
             val session = CameraSession(app, scope)
             val dao = app.database.transferDao()
-            val engine = TransferEngine(app, dao, session, scope)
-            return MainViewModel(app, wifi, discovery, session, engine, dao, app.settings) as T
+            val engine = TransferEngine(app, dao, session, scope, app.lutRepository)
+            return MainViewModel(app, wifi, discovery, session, engine, dao, app.settings, app.lutRepository) as T
         }
     }
 
@@ -565,6 +655,7 @@ class MainViewModel(
         val settings: AppSettings,
         val connecting: Boolean,
         val error: String?,
+        val lutPresets: List<LutPreset>,
     )
 
     companion object {

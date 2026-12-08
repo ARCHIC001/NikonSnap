@@ -40,6 +40,8 @@ import androidx.compose.foundation.background
 import dev.nikonsnap.camera.CameraObject
 import dev.nikonsnap.camera.SessionState
 import dev.nikonsnap.data.TransferJob
+import dev.nikonsnap.transfer.HdrExportMode
+import dev.nikonsnap.transfer.JpegExportPreset
 import dev.nikonsnap.ui.components.AuroraMood
 import dev.nikonsnap.ui.components.FloatingTabItem
 import dev.nikonsnap.ui.components.LiquidAuroraBackdrop
@@ -66,8 +68,13 @@ fun AppRoot(viewModel: MainViewModel, onRequestPermissions: () -> Unit = {}) {
     var currentTab by rememberSaveable { mutableStateOf(Tab.Connect) }
     var gallerySelection by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var gallerySelectionMode by remember { mutableStateOf(false) }
-    var previewData by remember { mutableStateOf<Pair<List<CameraObject>, Int>?>(null) }
-    var pendingDownloadItems by remember { mutableStateOf<List<CameraObject>?>(null) }
+    var photoPreviewData by remember { mutableStateOf<Pair<List<CameraObject>, Int>?>(null) }
+    var videoPreviewData by remember { mutableStateOf<Pair<List<CameraObject>, Int>?>(null) }
+    var pendingPhotoDownloadItems by remember { mutableStateOf<List<CameraObject>?>(null) }
+    var pendingVideoDownloadItems by remember { mutableStateOf<List<CameraObject>?>(null) }
+    var pendingVideoInitialLutId by remember { mutableStateOf("") }
+    var followUpVideos by remember { mutableStateOf<List<CameraObject>>(emptyList()) }
+    val anyPreviewOpen = photoPreviewData != null || videoPreviewData != null
     val snackbar = remember { SnackbarHostState() }
 
     LaunchedEffect(uiState.errorMessage) {
@@ -85,7 +92,9 @@ fun AppRoot(viewModel: MainViewModel, onRequestPermissions: () -> Unit = {}) {
     }
 
     val hasActiveTransfers = uiState.transfers.any {
-        it.status == TransferJob.STATUS_QUEUED || it.status == TransferJob.STATUS_DOWNLOADING
+        it.status == TransferJob.STATUS_QUEUED ||
+            it.status == TransferJob.STATUS_DOWNLOADING ||
+            it.status == TransferJob.STATUS_PROCESSING
     }
 
     val connectingNow = uiState.connectingInProgress ||
@@ -145,7 +154,7 @@ fun AppRoot(viewModel: MainViewModel, onRequestPermissions: () -> Unit = {}) {
                             onGoGallery = { currentTab = Tab.Gallery },
                         )
                         Tab.Gallery -> {
-                            BackHandler(enabled = uiState.folderPath.isNotEmpty() && previewData == null) {
+                            BackHandler(enabled = uiState.folderPath.isNotEmpty() && !anyPreviewOpen) {
                                 viewModel.goUp()
                             }
                             GalleryScreen(
@@ -164,16 +173,35 @@ fun AppRoot(viewModel: MainViewModel, onRequestPermissions: () -> Unit = {}) {
                                 connected = uiState.sessionState is SessionState.Connected,
                                 selection = gallerySelection,
                                 selectionMode = gallerySelectionMode,
-                                previewOpen = previewData != null,
+                                previewOpen = anyPreviewOpen,
                                 onSelectionChange = { nextSet, nextMode ->
                                     gallerySelection = nextSet
                                     gallerySelectionMode = nextMode
                                 },
                                 onOpenPreview = { items, idx ->
-                                    previewData = items to idx
+                                    val clicked = items.getOrNull(idx)
+                                    if (clicked != null && clicked.isVideo) {
+                                        val videos = items.filter { it.isVideo }
+                                        val vIdx = videos.indexOfFirst { it.handle == clicked.handle }.coerceAtLeast(0)
+                                        photoPreviewData = null
+                                        videoPreviewData = videos to vIdx
+                                    } else if (clicked != null) {
+                                        val photos = items.filter { !it.isVideo }
+                                        val pIdx = photos.indexOfFirst { it.handle == clicked.handle }.coerceAtLeast(0)
+                                        videoPreviewData = null
+                                        photoPreviewData = photos to pIdx
+                                    }
                                 },
                                 onDownloadSelected = { selected ->
-                                    pendingDownloadItems = selected
+                                    val (videos, photos) = selected.partition { it.isVideo }
+                                    if (photos.isNotEmpty()) {
+                                        followUpVideos = videos
+                                        pendingPhotoDownloadItems = photos
+                                    } else if (videos.isNotEmpty()) {
+                                        followUpVideos = emptyList()
+                                        pendingVideoInitialLutId = uiState.defaultVideoLutId
+                                        pendingVideoDownloadItems = videos
+                                    }
                                 },
                                 onRefresh = viewModel::refreshObjects,
                                 onLoadTransferList = viewModel::loadTransferList,
@@ -202,11 +230,22 @@ fun AppRoot(viewModel: MainViewModel, onRequestPermissions: () -> Unit = {}) {
                             keepAliveMs = uiState.keepAliveMs,
                             subnetScanEnabled = uiState.subnetScanEnabled,
                             organizeByModelAndDate = uiState.organizeByModelAndDate,
+                            jpgHdrEnabled = uiState.jpgHdrEnabled,
+                            jpgHdrEngine = HdrExportMode.sanitizeForJpgEngine(uiState.jpgHdrEngine),
+                            defaultHifExportMode = HdrExportMode.sanitizeForHif(uiState.defaultHifExportMode),
+                            defaultVideoLutId = uiState.defaultVideoLutId,
+                            lutPresets = uiState.lutPresets,
                             thumbCacheBytes = uiState.thumbCacheBytes,
                             onAutoReconnectChange = viewModel::setAutoReconnect,
                             onKeepAliveChange = viewModel::setKeepAliveMs,
                             onSubnetScanChange = viewModel::setSubnetScanEnabled,
                             onOrganizeChange = viewModel::setOrganizeByModelAndDate,
+                            onJpgHdrEnabledChange = viewModel::setJpgHdrEnabled,
+                            onJpgHdrEngineChange = viewModel::setJpgHdrEngine,
+                            onDefaultHifExportModeChange = viewModel::setDefaultHifExportMode,
+                            onDefaultVideoLutChange = viewModel::setDefaultVideoLutId,
+                            onImportCustomLuts = { uris -> viewModel.importCustomLuts(uris) },
+                            onDeleteCustomLut = viewModel::deleteCustomLut,
                             onClearLastCamera = viewModel::clearSavedCamera,
                             onClearThumbCache = viewModel::clearThumbCache,
                             onRefreshCacheSize = viewModel::refreshThumbCacheSize,
@@ -272,8 +311,8 @@ fun AppRoot(viewModel: MainViewModel, onRequestPermissions: () -> Unit = {}) {
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
 
-            // Full-screen darkroom loupe layered above dock & status bar
-            previewData?.let { (items, initialIdx) ->
+            // Full-screen Photo Loupe (completely independent from Video)
+            photoPreviewData?.let { (items, initialIdx) ->
                 PhotoPreviewOverlay(
                     session = viewModel.session,
                     items = items,
@@ -286,30 +325,114 @@ fun AppRoot(viewModel: MainViewModel, onRequestPermissions: () -> Unit = {}) {
                         if (next.isNotEmpty()) gallerySelectionMode = true
                     },
                     onDownload = { obj ->
-                        pendingDownloadItems = listOf(obj)
+                        followUpVideos = emptyList()
+                        pendingPhotoDownloadItems = listOf(obj)
                     },
-                    onDismiss = { previewData = null },
+                    onDismiss = { photoPreviewData = null },
                 )
             }
 
-            pendingDownloadItems?.let { itemsToDownload ->
-                val folderObjects = remember(uiState.objects, uiState.transferQueueObjects) {
-                    (uiState.objects + uiState.transferQueueObjects).distinctBy { it.handle }
-                }
-                DownloadOptionsSheet(
-                    selectedItems = itemsToDownload,
-                    folderObjects = folderObjects,
-                    onConfirm = { requests ->
-                        requests.forEach { (obj, preset) ->
-                            viewModel.download(obj, preset)
-                        }
-                        pendingDownloadItems = null
-                        previewData = null
+            // Full-screen Cinematic Video Monitor & Live 3D LUT Preview (independent from Photo)
+            videoPreviewData?.let { (items, initialIdx) ->
+                VideoPreviewOverlay(
+                    session = viewModel.session,
+                    items = items,
+                    initialIndex = initialIdx,
+                    lutPresets = uiState.lutPresets,
+                    defaultVideoLutId = uiState.defaultVideoLutId,
+                    downloadedHandles = downloadedHandles,
+                    selectedHandles = gallerySelection,
+                    loadCubeLut = viewModel::loadCubeLut,
+                    onImportLuts = { uris, onImported ->
+                        viewModel.importCustomLuts(uris, onImported)
+                    },
+                    onToggleSelect = { handle ->
+                        val next = if (handle in gallerySelection) gallerySelection - handle else gallerySelection + handle
+                        gallerySelection = next
+                        if (next.isNotEmpty()) gallerySelectionMode = true
+                    },
+                    onQuickDownload = { obj, targetHeight, lutId ->
+                        viewModel.download(
+                            obj = obj,
+                            jpegPreset = JpegExportPreset.ORIGINAL,
+                            hdrMode = HdrExportMode.NONE,
+                            videoTargetHeight = targetHeight,
+                            videoLutId = lutId,
+                        )
+                        videoPreviewData = null
                         gallerySelection = emptySet()
                         gallerySelectionMode = false
                         currentTab = Tab.Transfers
                     },
-                    onDismiss = { pendingDownloadItems = null },
+                    onOpenDownloadSheet = { obj, currentLutId ->
+                        followUpVideos = emptyList()
+                        pendingVideoInitialLutId = currentLutId
+                        pendingVideoDownloadItems = listOf(obj)
+                    },
+                    onDismiss = { videoPreviewData = null },
+                )
+            }
+
+            // Photo Download Options Bottom Sheet
+            pendingPhotoDownloadItems?.let { photosToDownload ->
+                val folderObjects = remember(uiState.objects, uiState.transferQueueObjects) {
+                    (uiState.objects + uiState.transferQueueObjects).distinctBy { it.handle }
+                }
+                PhotoDownloadSheet(
+                    selectedItems = photosToDownload,
+                    folderObjects = folderObjects,
+                    effectiveJpgHdrMode = uiState.effectiveJpgHdrMode,
+                    defaultHifExportMode = HdrExportMode.sanitizeForHif(uiState.defaultHifExportMode),
+                    followUpVideoCount = followUpVideos.size,
+                    onConfirm = { requests ->
+                        requests.forEach { req ->
+                            viewModel.download(req.item, req.jpegPreset, req.hdrMode)
+                        }
+                        pendingPhotoDownloadItems = null
+                        photoPreviewData = null
+                        if (followUpVideos.isNotEmpty()) {
+                            pendingVideoInitialLutId = uiState.defaultVideoLutId
+                            pendingVideoDownloadItems = followUpVideos
+                            followUpVideos = emptyList()
+                        } else {
+                            gallerySelection = emptySet()
+                            gallerySelectionMode = false
+                            currentTab = Tab.Transfers
+                        }
+                    },
+                    onDismiss = {
+                        pendingPhotoDownloadItems = null
+                        followUpVideos = emptyList()
+                    },
+                )
+            }
+
+            // Video Download & LUT Transcode Options Bottom Sheet
+            pendingVideoDownloadItems?.let { videosToDownload ->
+                VideoDownloadSheet(
+                    selectedItems = videosToDownload,
+                    lutPresets = uiState.lutPresets,
+                    initialLutId = pendingVideoInitialLutId.ifEmpty { uiState.defaultVideoLutId },
+                    onImportLuts = { uris, onImported ->
+                        viewModel.importCustomLuts(uris, onImported)
+                    },
+                    onConfirm = { requests ->
+                        requests.forEach { req ->
+                            viewModel.download(
+                                obj = req.item,
+                                jpegPreset = req.jpegPreset,
+                                hdrMode = req.hdrMode,
+                                videoTargetHeight = req.videoTargetHeight,
+                                videoLutId = req.videoLutId,
+                            )
+                        }
+                        pendingVideoDownloadItems = null
+                        videoPreviewData = null
+                        gallerySelection = emptySet()
+                        gallerySelectionMode = false
+                        currentTab = Tab.Transfers
+                    },
+                    onDismiss = { pendingVideoDownloadItems = null },
                 )
             }
         }

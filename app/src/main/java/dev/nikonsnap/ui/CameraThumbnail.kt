@@ -61,13 +61,13 @@ fun CameraThumbnail(
             val smallBytes = withContext(Dispatchers.IO) {
                 runCatching { session.thumbnail(handle, large = false) }.getOrNull()
             }
-            val smallBmp = decodeBitmap(smallBytes, preferHdr)
+            val smallBmp = decodeCameraBitmap(smallBytes, preferHdr)
             if (smallBmp != null) {
                 value = ThumbLoadState.Ready(smallBmp)
             }
         }
         val bytes = withContext(Dispatchers.IO) { session.thumbnail(handle, large) }
-        val bmp = decodeBitmap(bytes, preferHdr)
+        val bmp = decodeCameraBitmap(bytes, preferHdr)
         value = if (bmp != null) ThumbLoadState.Ready(bmp) else ThumbLoadState.Unavailable
     }
 
@@ -112,7 +112,7 @@ fun CameraThumbnail(
     }
 }
 
-private fun decodeBitmap(bytes: ByteArray?, preferHdr: Boolean): Bitmap? {
+internal fun decodeCameraBitmap(bytes: ByteArray?, preferHdr: Boolean): Bitmap? {
     if (bytes == null || bytes.isEmpty()) return null
     val decoded = runCatching {
         val source = ImageDecoder.createSource(ByteBuffer.wrap(bytes))

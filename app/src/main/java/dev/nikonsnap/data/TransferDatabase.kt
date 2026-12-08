@@ -30,6 +30,9 @@ data class TransferJob(
     val cameraModel: String = "",
     val captureDate: String = "",
     val jpegTargetMp: Int = 0,
+    val hdrMode: Int = 0,
+    val videoTargetHeight: Int = 0,
+    val videoLutId: String = "",
 ) {
     companion object {
         const val STATUS_QUEUED = 0
@@ -38,6 +41,7 @@ data class TransferJob(
         const val STATUS_DONE = 3
         const val STATUS_FAILED = 4
         const val STATUS_USER_PAUSED = 5
+        const val STATUS_PROCESSING = 6
 
         fun statusName(status: Int): String = when (status) {
             STATUS_QUEUED -> "排队中"
@@ -46,6 +50,7 @@ data class TransferJob(
             STATUS_DONE -> "已完成"
             STATUS_FAILED -> "失败"
             STATUS_USER_PAUSED -> "已暂停"
+            STATUS_PROCESSING -> "转码中"
             else -> "未知"
         }
     }
@@ -62,8 +67,18 @@ interface TransferDao {
     @Query("SELECT * FROM transfer_jobs WHERE id = :id LIMIT 1")
     suspend fun findById(id: Long): TransferJob?
 
-    @Query("SELECT * FROM transfer_jobs WHERE handle = :handle AND jpegTargetMp = :jpegTargetMp AND status IN (0, 1, 2, 5) LIMIT 1")
-    suspend fun findActiveByHandle(handle: Long, jpegTargetMp: Int = 0): TransferJob?
+    @Query(
+        "SELECT * FROM transfer_jobs WHERE handle = :handle AND jpegTargetMp = :jpegTargetMp " +
+            "AND hdrMode = :hdrMode AND videoTargetHeight = :videoTargetHeight " +
+            "AND videoLutId = :videoLutId AND status IN (0, 1, 2, 5, 6) LIMIT 1"
+    )
+    suspend fun findActiveByHandle(
+        handle: Long,
+        jpegTargetMp: Int = 0,
+        hdrMode: Int = 0,
+        videoTargetHeight: Int = 0,
+        videoLutId: String = "",
+    ): TransferJob?
 
     @Query("SELECT * FROM transfer_jobs ORDER BY createdAt DESC")
     fun observeAll(): Flow<List<TransferJob>>
@@ -84,7 +99,7 @@ interface TransferDao {
     suspend fun clearCompleted()
 }
 
-@Database(entities = [TransferJob::class], version = 3, exportSchema = false)
+@Database(entities = [TransferJob::class], version = 5, exportSchema = false)
 abstract class TransferDatabase : androidx.room.RoomDatabase() {
     abstract fun transferDao(): TransferDao
 
@@ -103,9 +118,22 @@ abstract class TransferDatabase : androidx.room.RoomDatabase() {
             }
         }
 
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE transfer_jobs ADD COLUMN hdrMode INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE transfer_jobs ADD COLUMN videoTargetHeight INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE transfer_jobs ADD COLUMN videoLutId TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         fun build(context: Context): TransferDatabase =
             Room.databaseBuilder(context, TransferDatabase::class.java, "nikonsnap.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                 .build()
     }
 }

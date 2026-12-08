@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.nikonsnap.camera.CameraSession
 import dev.nikonsnap.data.TransferJob
+import dev.nikonsnap.transfer.HdrExportMode
 import dev.nikonsnap.transfer.Speedometer
 import dev.nikonsnap.transfer.TransferEngine
 import dev.nikonsnap.transfer.TransferStats
@@ -186,23 +187,34 @@ fun TransferScreen(
             } else {
                 val activeJob = active.firstOrNull { stats != null && it.id == stats.activeJobId }
                 val isDownloadingNow = active.any { it.status == TransferJob.STATUS_DOWNLOADING }
-                val activeProgress = if (activeJob != null && activeJob.totalBytes > 0L && stats != null) {
-                    (maxOf(activeJob.transferredBytes, stats.activeJobBytes).toFloat() / activeJob.totalBytes)
-                        .coerceIn(0f, 1f)
-                } else {
-                    val total = active.sumOf { it.totalBytes }.coerceAtLeast(1L)
-                    val done = active.sumOf { it.transferredBytes }.coerceAtLeast(0L)
-                    (done.toFloat() / total).coerceIn(0f, 1f)
+                val isProcessingNow = active.any { it.status == TransferJob.STATUS_PROCESSING }
+                val isBusyNow = isDownloadingNow || isProcessingNow
+                val activeProgress = when {
+                    activeJob != null && activeJob.status == TransferJob.STATUS_PROCESSING &&
+                        stats?.processingProgress != null ->
+                        (stats.processingProgress / 100f).coerceIn(0f, 1f)
+                    activeJob != null && activeJob.totalBytes > 0L && stats != null ->
+                        (maxOf(activeJob.transferredBytes, stats.activeJobBytes).toFloat() / activeJob.totalBytes)
+                            .coerceIn(0f, 1f)
+                    else -> {
+                        val total = active.sumOf { it.totalBytes }.coerceAtLeast(1L)
+                        val done = active.sumOf { it.transferredBytes }.coerceAtLeast(0L)
+                        (done.toFloat() / total).coerceIn(0f, 1f)
+                    }
                 }
                 val smoothSpeed by animateFloatAsState(
                     targetValue = (stats?.bytesPerSec ?: 0.0).toFloat(),
                     animationSpec = tween(durationMillis = 380),
                     label = "smooth-speed",
                 )
-                val (speedNum, speedUnit) = splitSpeedParts(smoothSpeed.toDouble())
+                val (speedNum, speedUnit) = if (isProcessingNow && stats?.processingProgress != null) {
+                    "${stats.processingProgress}%" to (stats.processingLabel ?: "视频转码中")
+                } else {
+                    splitSpeedParts(smoothSpeed.toDouble())
+                }
                 val remainingBytes = stats?.queueRemainingBytes
                     ?: active.sumOf { (it.totalBytes - it.transferredBytes).coerceAtLeast(0L) }
-                val etaText = stats?.etaSeconds?.let(::formatEta) ?: "计算中"
+                val etaText = if (isProcessingNow) "处理中" else (stats?.etaSeconds?.let(::formatEta) ?: "计算中")
 
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
@@ -218,7 +230,7 @@ fun TransferScreen(
                         LiquidGlassCard(
                             cornerRadius = 26.dp,
                             contentPadding = PaddingValues(18.dp),
-                            beamActive = isDownloadingNow,
+                            beamActive = isBusyNow,
                             beamWarm = true,
                         ) {
                             Row(
@@ -227,9 +239,13 @@ fun TransferScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 LiquidGlassPillBadge(
-                                    text = if (isDownloadingNow) "正在高速传输" else "队列待命中",
-                                    glowing = isDownloadingNow,
-                                    warm = isDownloadingNow,
+                                    text = when {
+                                        isProcessingNow -> "视频转码与 LUT 渲染"
+                                        isDownloadingNow -> "正在高速传输"
+                                        else -> "队列待命中"
+                                    },
+                                    glowing = isBusyNow,
+                                    warm = isBusyNow,
                                 )
                                 LiquidGlassPillBadge("${(activeProgress * 100).toInt()}%", cameraAccent = true)
                             }
@@ -256,7 +272,7 @@ fun TransferScreen(
                                     )
                                 }
                                 LuminousSpectrumVisualizer(
-                                    active = isDownloadingNow,
+                                    active = isBusyNow,
                                     modifier = Modifier
                                         .width(104.dp)
                                         .height(42.dp),
@@ -264,7 +280,7 @@ fun TransferScreen(
                             }
 
                             Spacer(Modifier.height(14.dp))
-                            LuminousProgressBar(progress = activeProgress, warm = isDownloadingNow, height = 4.dp)
+                            LuminousProgressBar(progress = activeProgress, warm = isBusyNow, height = 4.dp)
                             Spacer(Modifier.height(4.dp))
                             CameraLcdScaleTicks()
                             Spacer(Modifier.height(14.dp))
@@ -419,8 +435,14 @@ private fun TransferGlassRow(
 ) {
     val p = NikonsnapColors
     val transferred = if (stats != null) maxOf(job.transferredBytes, stats.activeJobBytes) else job.transferredBytes
-    val progress = if (job.totalBytes > 0) (transferred.toFloat() / job.totalBytes).coerceIn(0f, 1f) else 0f
     val isDownloading = job.status == TransferJob.STATUS_DOWNLOADING
+    val isProcessing = job.status == TransferJob.STATUS_PROCESSING
+    val progress = when {
+        isProcessing && stats?.processingProgress != null ->
+            (stats.processingProgress / 100f).coerceIn(0f, 1f)
+        job.totalBytes > 0 -> (transferred.toFloat() / job.totalBytes).coerceIn(0f, 1f)
+        else -> 0f
+    }
     val isFailed = job.status == TransferJob.STATUS_FAILED
 
     LiquidGlassCard(
@@ -459,11 +481,35 @@ private fun TransferGlassRow(
                         modifier = Modifier.weight(1f, fill = false),
                     )
                     transferJobTag(job)?.let { tag ->
-                        LiquidGlassPillBadge(tag, glowing = true, warm = tag == "HDR", cameraAccent = true)
+                        LiquidGlassPillBadge(tag, glowing = true, warm = tag == "HDR" || tag.contains("LUT"), cameraAccent = true)
                     }
                 }
                 Spacer(Modifier.height(4.dp))
-                if (isDownloading) {
+                if (isProcessing) {
+                    val procPct = stats?.processingProgress
+                    val procText = buildString {
+                        append("视频转码中")
+                        stats?.processingLabel?.let { append(" · $it") }
+                        if (procPct != null) append(" · $procPct%")
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        BreathingStatusDot(
+                            color = p.goldStart,
+                            pulsing = true,
+                            dotSize = 7.dp,
+                        )
+                        MixedText(
+                            text = procText,
+                            style = NikonsnapType.caption,
+                            color = p.goldStart,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                } else if (isDownloading) {
                     val remaining = (job.totalBytes - transferred).coerceAtLeast(0L)
                     val etaPart = stats?.let { Speedometer.estimateEtaSeconds(it.bytesPerSec, remaining) }
                         ?.let { formatEta(it) } ?: ""
@@ -535,7 +581,7 @@ private fun TransferGlassRow(
         }
 
         Spacer(Modifier.height(10.dp))
-        LuminousProgressBar(progress = progress, warm = isDownloading, height = 3.dp)
+        LuminousProgressBar(progress = progress, warm = isDownloading || isProcessing, height = 3.dp)
 
         if (isFailed && job.errorMessage.isNotBlank()) {
             Spacer(Modifier.height(8.dp))
@@ -604,15 +650,35 @@ private fun HistoryGlassRow(
     }
 }
 
-private fun transferJobTag(job: TransferJob): String? = when {
-    job.jpegTargetMp > 0 -> "${job.jpegTargetMp}MP"
-    TransferEngine.isNrawFile(job.format, job.filename) -> "N-RAW"
-    TransferEngine.isRedRawFile(job.format, job.filename) -> "R3D"
-    job.filename.endsWith(".hif", ignoreCase = true) ||
-        job.filename.endsWith(".heif", ignoreCase = true) ||
-        job.filename.endsWith(".heic", ignoreCase = true) ||
-        job.format == 0x3812 -> "HDR"
-    else -> null
+private fun transferJobTag(job: TransferJob): String? {
+    val hdr = HdrExportMode.fromCode(job.hdrMode)
+    val resTag = if (job.jpegTargetMp > 0) "${job.jpegTargetMp}MP" else null
+    if (TransferEngine.isNrawFile(job.format, job.filename)) return "N-RAW"
+    if (TransferEngine.isRedRawFile(job.format, job.filename)) return "R3D"
+    if (TransferEngine.isVideoFile(job.format, job.filename)) {
+        return when {
+            job.videoTargetHeight > 0 && job.videoLutId.isNotEmpty() -> "${job.videoTargetHeight}p·LUT"
+            job.videoTargetHeight > 0 -> "${job.videoTargetHeight}p"
+            job.videoLutId.isNotEmpty() -> "LUT"
+            else -> null
+        }
+    }
+    return when (hdr) {
+        HdrExportMode.SDR_TO_HDR_ALGO -> if (resTag != null) "$resTag·算法" else "HDR·算法"
+        HdrExportMode.SDR_TO_HDR_GMNET -> if (resTag != null) "$resTag·AI" else "HDR·AI"
+        HdrExportMode.HIF_TO_ULTRA_HDR -> if (resTag != null) "$resTag·HDR" else "HIF→HDR"
+        HdrExportMode.HIF_TO_SDR_JPG -> if (resTag != null) "$resTag·JPG" else "HIF→JPG"
+        HdrExportMode.HIF_ARCHIVE_HEIC -> "HEIC"
+        HdrExportMode.HIF_ARCHIVE_HIF -> "HIF"
+        HdrExportMode.NONE -> when {
+            resTag != null -> resTag
+            job.filename.endsWith(".hif", ignoreCase = true) ||
+                job.filename.endsWith(".heif", ignoreCase = true) ||
+                job.filename.endsWith(".heic", ignoreCase = true) ||
+                job.format == 0x3812 -> "HDR"
+            else -> null
+        }
+    }
 }
 
 private fun splitSpeedParts(bytesPerSec: Double): Pair<String, String> = when {

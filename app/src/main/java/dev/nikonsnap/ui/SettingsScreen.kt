@@ -1,9 +1,14 @@
 package dev.nikonsnap.ui
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,6 +20,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -23,7 +33,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import dev.nikonsnap.BuildConfig
+import dev.nikonsnap.data.LutPreset
+import dev.nikonsnap.data.LutRepository
+import dev.nikonsnap.transfer.HdrExportMode
+import dev.nikonsnap.transfer.UltraHdrConverter
 import dev.nikonsnap.ui.components.GlassDivider
+import dev.nikonsnap.ui.components.GlassFilterPill
 import dev.nikonsnap.ui.components.LiquidGlassCard
 import dev.nikonsnap.ui.components.LiquidGlassKeepAliveTrack
 import dev.nikonsnap.ui.components.LiquidGlassPillBadge
@@ -46,6 +61,7 @@ private val KEEP_ALIVE_OPTIONS = listOf(
  * interactive gliding-droplet keep-alive dial, translucent glass switch cards,
  * and consumer-friendly specs.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     lastCameraName: String?,
@@ -55,16 +71,33 @@ fun SettingsScreen(
     keepAliveMs: Long,
     subnetScanEnabled: Boolean,
     organizeByModelAndDate: Boolean,
+    jpgHdrEnabled: Boolean = true,
+    jpgHdrEngine: HdrExportMode = HdrExportMode.SDR_TO_HDR_GMNET,
+    defaultHifExportMode: HdrExportMode = HdrExportMode.HIF_TO_ULTRA_HDR,
+    defaultVideoLutId: String = LutRepository.BUILTIN_NIKON_NLOG,
+    lutPresets: List<LutPreset> = LutRepository.BUILTIN_PRESETS,
     thumbCacheBytes: Long,
     onAutoReconnectChange: (Boolean) -> Unit,
     onKeepAliveChange: (Long) -> Unit,
     onSubnetScanChange: (Boolean) -> Unit,
     onOrganizeChange: (Boolean) -> Unit,
+    onJpgHdrEnabledChange: (Boolean) -> Unit = {},
+    onJpgHdrEngineChange: (HdrExportMode) -> Unit = {},
+    onDefaultHifExportModeChange: (HdrExportMode) -> Unit = {},
+    onDefaultVideoLutChange: (String) -> Unit = {},
+    onImportCustomLuts: (List<Uri>) -> Unit = {},
+    onDeleteCustomLut: (String) -> Unit = {},
     onClearLastCamera: () -> Unit,
     onClearThumbCache: () -> Unit,
     onRefreshCacheSize: () -> Unit,
 ) {
     val p = NikonsnapColors
+    val ultraHdrSupported = remember { UltraHdrConverter.isUltraHdrSupported() }
+    val cubePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        if (uris.isNotEmpty()) onImportCustomLuts(uris)
+    }
 
     LaunchedEffect(Unit) {
         onRefreshCacheSize()
@@ -183,6 +216,159 @@ fun SettingsScreen(
                 actionEnabled = thumbCacheBytes > 0L,
                 onAction = onClearThumbCache,
             )
+        }
+
+        // HDR & Format Adaptation Card
+        LiquidGlassCard(cornerRadius = 24.dp, contentPadding = PaddingValues(18.dp)) {
+            Text("HDR 与画质增强", style = NikonsnapType.sectionTitle, color = p.ink)
+            Spacer(Modifier.height(6.dp))
+
+            SwitchSettingRow(
+                title = "AI Ultra HDR 增强",
+                subtitle = when {
+                    !ultraHdrSupported -> "需 Android 14 及以上系统支持 Ultra HDR"
+                    jpgHdrEnabled -> "下载 JPG 时默认开启，相册激发原生 HDR 高亮"
+                    else -> "已关闭，按原始标准 JPG 保存"
+                },
+                checked = jpgHdrEnabled && ultraHdrSupported,
+                onCheckedChange = { enabled ->
+                    if (ultraHdrSupported) onJpgHdrEnabledChange(enabled)
+                },
+            )
+
+            if (jpgHdrEnabled && ultraHdrSupported) {
+                Spacer(Modifier.height(4.dp))
+                Text("HDR 增强引擎", style = NikonsnapType.caption, color = p.inkSecondary)
+                Spacer(Modifier.height(8.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    HdrExportMode.jpgEngineModes.forEach { mode ->
+                        GlassFilterPill(
+                            label = if (mode == HdrExportMode.SDR_TO_HDR_GMNET) "AI 智能（推荐）" else "摄影算法（极速）",
+                            selected = jpgHdrEngine == mode,
+                            onClick = { onJpgHdrEngineChange(mode) },
+                        )
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                MixedText(
+                    text = jpgHdrEngine.description,
+                    style = NikonsnapType.caption,
+                    color = p.inkSecondary,
+                )
+            }
+
+            Spacer(Modifier.height(14.dp))
+            GlassDivider()
+            Spacer(Modifier.height(14.dp))
+
+            MixedText(
+                text = "默认 HIF 导出格式",
+                style = NikonsnapType.rowTitle,
+                color = p.ink,
+            )
+            Spacer(Modifier.height(2.dp))
+            MixedText(
+                text = defaultHifExportMode.description,
+                style = NikonsnapType.caption,
+                color = p.inkSecondary,
+            )
+            Spacer(Modifier.height(10.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                HdrExportMode.hifModes
+                    .filter { ultraHdrSupported || it != HdrExportMode.HIF_TO_ULTRA_HDR }
+                    .forEach { mode ->
+                        GlassFilterPill(
+                            label = when (mode) {
+                                HdrExportMode.HIF_TO_ULTRA_HDR -> "Ultra HDR JPG"
+                                HdrExportMode.HIF_TO_SDR_JPG -> "标准 JPG"
+                                HdrExportMode.HIF_ARCHIVE_HEIC -> ".heic"
+                                else -> ".HIF 原档"
+                            },
+                            selected = defaultHifExportMode == mode,
+                            onClick = { onDefaultHifExportModeChange(mode) },
+                        )
+                    }
+            }
+        }
+
+        // Video LUT & Grading Glass Card
+        LiquidGlassCard(cornerRadius = 24.dp, contentPadding = PaddingValues(18.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("视频 LUT 与调色", style = NikonsnapType.sectionTitle, color = p.ink)
+                LiquidGlassSecondaryButton(
+                    text = "导入 .cube",
+                    icon = Icons.Rounded.Add,
+                    compact = true,
+                    onClick = { cubePickerLauncher.launch(arrayOf("*/*")) },
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            MixedText(
+                text = "内置 5 款尼康与 RED 官方 N-Log 还原 LUT，并支持导入任意 33×/65× 第三方 .cube",
+                style = NikonsnapType.caption,
+                color = p.inkSecondary,
+            )
+            Spacer(Modifier.height(12.dp))
+            Text("默认视频预览 LUT", style = NikonsnapType.caption, color = p.inkSecondary)
+            Spacer(Modifier.height(8.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                GlassFilterPill(
+                    label = "原片无 LUT",
+                    selected = defaultVideoLutId.isEmpty(),
+                    onClick = { onDefaultVideoLutChange("") },
+                )
+                lutPresets.forEach { preset ->
+                    GlassFilterPill(
+                        label = preset.shortTag,
+                        selected = defaultVideoLutId == preset.id,
+                        onClick = { onDefaultVideoLutChange(preset.id) },
+                    )
+                }
+            }
+
+            val customLuts = remember(lutPresets) { lutPresets.filter { !it.isBuiltIn } }
+            if (customLuts.isNotEmpty()) {
+                Spacer(Modifier.height(14.dp))
+                GlassDivider()
+                Spacer(Modifier.height(10.dp))
+                Text("已导入的自定义 LUT", style = NikonsnapType.caption, color = p.inkSecondary)
+                Spacer(Modifier.height(4.dp))
+                customLuts.forEachIndexed { idx, preset ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            MixedText(text = preset.name, style = NikonsnapType.rowTitle, color = p.ink)
+                            MixedText(text = preset.subtitle, style = NikonsnapType.caption, color = p.inkSecondary)
+                        }
+                        IconButton(onClick = { onDeleteCustomLut(preset.id) }) {
+                            Icon(
+                                Icons.Rounded.DeleteOutline,
+                                contentDescription = "删除 ${preset.name}",
+                                tint = p.inkSecondary,
+                            )
+                        }
+                    }
+                    if (idx < customLuts.lastIndex) GlassDivider()
+                }
+            }
         }
 
         // About Glass Card (consumer-grade copy, zero raw protocol numbers)

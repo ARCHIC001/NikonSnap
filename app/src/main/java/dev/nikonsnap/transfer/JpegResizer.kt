@@ -4,6 +4,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.ExifInterface
 import dev.nikonsnap.camera.CameraObject
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import kotlin.math.roundToInt
@@ -40,7 +42,7 @@ enum class JpegExportPreset(
  */
 object JpegResizer {
 
-    private val PRESERVED_EXIF_TAGS = arrayOf(
+    internal val PRESERVED_EXIF_TAGS = arrayOf(
         ExifInterface.TAG_ORIENTATION,
         ExifInterface.TAG_MAKE,
         ExifInterface.TAG_MODEL,
@@ -186,14 +188,32 @@ object JpegResizer {
         return outFile
     }
 
-    private fun copyExifMetadata(srcFile: File, dstFile: File, dstWidth: Int, dstHeight: Int) {
+    internal fun copyExifMetadata(
+        srcFile: File,
+        dstFile: File,
+        dstWidth: Int,
+        dstHeight: Int,
+        forceNormalOrientation: Boolean = false,
+        overrideExifTiffBytes: ByteArray? = null,
+    ) {
         runCatching {
-            val srcExif = ExifInterface(srcFile)
+            val srcExif = if (overrideExifTiffBytes != null && overrideExifTiffBytes.size >= 8) {
+                ExifInterface(ByteArrayInputStream(wrapTiffAsJpegForExif(overrideExifTiffBytes)))
+            } else {
+                ExifInterface(srcFile)
+            }
             val dstExif = ExifInterface(dstFile)
             for (tag in PRESERVED_EXIF_TAGS) {
+                if (forceNormalOrientation && tag == ExifInterface.TAG_ORIENTATION) continue
                 srcExif.getAttribute(tag)?.let { value ->
                     dstExif.setAttribute(tag, value)
                 }
+            }
+            if (forceNormalOrientation) {
+                dstExif.setAttribute(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL.toString(),
+                )
             }
             dstExif.setAttribute(ExifInterface.TAG_IMAGE_WIDTH, dstWidth.toString())
             dstExif.setAttribute(ExifInterface.TAG_IMAGE_LENGTH, dstHeight.toString())
@@ -201,5 +221,27 @@ object JpegResizer {
             dstExif.setAttribute(ExifInterface.TAG_PIXEL_Y_DIMENSION, dstHeight.toString())
             dstExif.saveAttributes()
         }
+    }
+
+    private fun wrapTiffAsJpegForExif(tiffBytes: ByteArray): ByteArray {
+        val segLen = (2 + 6 + tiffBytes.size).coerceAtMost(65535)
+        val payloadLen = segLen - 8
+        val out = ByteArrayOutputStream(segLen + 6)
+        out.write(0xFF)
+        out.write(0xD8) // SOI
+        out.write(0xFF)
+        out.write(0xE1) // APP1
+        out.write((segLen ushr 8) and 0xFF)
+        out.write(segLen and 0xFF)
+        out.write('E'.code)
+        out.write('x'.code)
+        out.write('i'.code)
+        out.write('f'.code)
+        out.write(0)
+        out.write(0)
+        out.write(tiffBytes, 0, payloadLen)
+        out.write(0xFF)
+        out.write(0xD9) // EOI
+        return out.toByteArray()
     }
 }
